@@ -19,7 +19,13 @@ export type OutputSizePreset =
   | 'a4_landscape'
   | 'custom';
 
-export type A4LayoutPreset = 'single' | 'front_back' | 'grid_4' | 'custom';
+export type A4LayoutPreset =
+  | 'both_sides_horizontal' // Aadhaar/ID Front & Back Side-by-Side on 1 A4 Page
+  | 'both_sides_vertical'   // Any 2 Sides Top-Bottom on 1 A4 Page
+  | 'separate_pages'        // Multi-Page: Har Document Alag A4 Page Par
+  | 'single'                // 1 Selected Document Fit to A4
+  | 'grid_4'                // 4 Documents on 1 A4 Page
+  | 'custom';               // Free Drag & Resize on 1 A4 Page
 
 export interface EnhancementSettings {
   mode: DocumentMode;
@@ -30,7 +36,7 @@ export interface EnhancementSettings {
   contrast: number; // -50 to +50
   sharpness: number; // 0 to 100
   noiseReduction: number; // 0 to 100
-  cleanWhiteBg: boolean; // High-clarity text/white paper boost
+  cleanWhiteBg: boolean;
   preserveAspectRatio: boolean;
 }
 

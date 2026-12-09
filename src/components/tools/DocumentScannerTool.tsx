@@ -25,7 +25,9 @@ import {
   ID_CARD_MM,
   downloadExactPdf,
   downloadSingleFormattedImage,
+  printCleanA4Pages,
   renderA4SheetToDataUrl,
+  renderSeparateA4PagesToDataUrls,
   triggerDownload,
 } from '../../utils/a4ExportEngine';
 
@@ -36,6 +38,7 @@ export default function DocumentScannerTool() {
   const [documents, setDocuments] = useState<ScannedDocument[]>([]);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isPrinting, setIsPrinting] = useState(false);
   const [activeStep, setActiveStep] = useState<number>(1);
 
   // Camera state
@@ -54,6 +57,8 @@ export default function DocumentScannerTool() {
   const [outputPreset, setOutputPreset] = useState<OutputSizePreset>('a4_portrait');
   const [a4Layout, setA4Layout] = useState<A4LayoutPreset>('single');
   const [marginMm, setMarginMm] = useState<number>(12);
+  const [cardGapMm, setCardGapMm] = useState<number>(10);
+  const [showCardBorder, setShowCardBorder] = useState<boolean>(true);
   const [customWidthMm, setCustomWidthMm] = useState<number>(150);
   const [customHeightMm, setCustomHeightMm] = useState<number>(210);
   const [a4Items, setA4Items] = useState<A4PlacedItem[]>([]);
@@ -74,12 +79,10 @@ export default function DocumentScannerTool() {
 
   const activeDoc = documents.find((d) => d.id === activeDocId) || null;
 
-  // Load OpenCV.js in background
   useEffect(() => {
     loadOpenCV().then((ready) => setCvReady(ready));
   }, []);
 
-  // Re-run correction pipeline when corners or settings change
   const reprocessDocument = useCallback(
     (doc: ScannedDocument, newCorners: FourCorners, newSettings: EnhancementSettings) => {
       const img = new Image();
@@ -99,6 +102,18 @@ export default function DocumentScannerTool() {
               : item
           )
         );
+        // Also refresh custom A4 canvas images live if in custom mode
+        setA4Items((prev) =>
+          prev.map((a4Item) =>
+            a4Item.docId === doc.id
+              ? {
+                  ...a4Item,
+                  dataUrl: result.dataUrl,
+                  aspectRatio: result.width / Math.max(1, result.height),
+                }
+              : a4Item
+          )
+        );
       };
       img.src = doc.originalDataUrl;
     },
@@ -106,84 +121,103 @@ export default function DocumentScannerTool() {
   );
 
   // Process uploaded files
-  const handleFilesAdded = useCallback(async (fileList: FileList | File[]) => {
-    const validFiles = Array.from(fileList).filter((f) =>
-      ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(f.type)
-    );
-    if (validFiles.length === 0) return;
+  const handleFilesAdded = useCallback(
+    async (fileList: FileList | File[]) => {
+      const validFiles = Array.from(fileList).filter((f) =>
+        ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(f.type)
+      );
+      if (validFiles.length === 0) return;
 
-    setIsProcessing(true);
-    const newlyCreated: ScannedDocument[] = [];
+      setIsProcessing(true);
+      const newlyCreated: ScannedDocument[] = [];
 
-    for (const file of validFiles) {
-      const dataUrl = await new Promise<string>((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result as string);
-        reader.readAsDataURL(file);
-      });
+      for (const file of validFiles) {
+        const dataUrl = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result as string);
+          reader.readAsDataURL(file);
+        });
 
-      const img = await new Promise<HTMLImageElement>((resolve) => {
-        const image = new Image();
-        image.onload = () => resolve(image);
-        image.src = dataUrl;
-      });
+        const img = await new Promise<HTMLImageElement>((resolve) => {
+          const image = new Image();
+          image.onload = () => resolve(image);
+          image.src = dataUrl;
+        });
 
-      const detectedCorners = detectDocumentCorners(img);
-      const initialSettings = getDefaultSettingsForMode('aadhaar');
-      const initialWarped = processDocumentImage(img, detectedCorners, initialSettings);
+        const detectedCorners = detectDocumentCorners(img);
+        const initialSettings = getDefaultSettingsForMode('aadhaar');
+        const initialWarped = processDocumentImage(img, detectedCorners, initialSettings);
 
-      // Run 360° & upside-down orientation check on perspective-corrected canvas
-      const checkCanvas = document.createElement('canvas');
-      checkCanvas.width = initialWarped.width;
-      checkCanvas.height = initialWarped.height;
-      const cImg = await new Promise<HTMLImageElement>((resolve) => {
-        const image = new Image();
-        image.onload = () => resolve(image);
-        image.src = initialWarped.dataUrl;
-      });
-      checkCanvas.getContext('2d')!.drawImage(cImg, 0, 0);
+        const checkCanvas = document.createElement('canvas');
+        checkCanvas.width = initialWarped.width;
+        checkCanvas.height = initialWarped.height;
+        const cImg = await new Promise<HTMLImageElement>((resolve) => {
+          const image = new Image();
+          image.onload = () => resolve(image);
+          image.src = initialWarped.dataUrl;
+        });
+        checkCanvas.getContext('2d')!.drawImage(cImg, 0, 0);
 
-      const { suggestedRotation, detectedTypeLabel } = detectAutoOrientation(checkCanvas);
-      const autoMode: DocumentMode = detectedTypeLabel.includes('ID Card')
-        ? 'aadhaar'
-        : detectedTypeLabel.includes('A4')
-        ? 'a4_doc'
-        : 'custom';
+        const { suggestedRotation, detectedTypeLabel } = detectAutoOrientation(checkCanvas);
+        const autoMode: DocumentMode = detectedTypeLabel.includes('ID Card')
+          ? 'aadhaar'
+          : detectedTypeLabel.includes('A4')
+          ? 'a4_doc'
+          : 'custom';
 
-      const finalSettings: EnhancementSettings = {
-        ...getDefaultSettingsForMode(autoMode),
-        rotation: suggestedRotation,
-      };
-      const finalResult = processDocumentImage(img, detectedCorners, finalSettings);
+        const finalSettings: EnhancementSettings = {
+          ...getDefaultSettingsForMode(autoMode),
+          rotation: suggestedRotation,
+        };
+        const finalResult = processDocumentImage(img, detectedCorners, finalSettings);
 
-      newlyCreated.push({
-        id: `doc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        name: file.name.replace(/\.[^/.]+$/, '') || 'Scanned_Document',
-        originalDataUrl: dataUrl,
-        originalWidth: img.naturalWidth,
-        originalHeight: img.naturalHeight,
-        corners: detectedCorners,
-        correctedDataUrl: finalResult.dataUrl,
-        correctedWidth: finalResult.width,
-        correctedHeight: finalResult.height,
-        detectedTypeLabel,
-        settings: finalSettings,
-      });
-    }
-
-    setDocuments((prev) => {
-      const combined = [...prev, ...newlyCreated];
-      if (!activeDocId && newlyCreated.length > 0) {
-        setActiveDocId(newlyCreated[0].id);
-      } else if (newlyCreated.length > 0) {
-        setActiveDocId(newlyCreated[newlyCreated.length - 1].id);
+        newlyCreated.push({
+          id: `doc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          name: file.name.replace(/\.[^/.]+$/, '') || 'Scanned_Document',
+          originalDataUrl: dataUrl,
+          originalWidth: img.naturalWidth,
+          originalHeight: img.naturalHeight,
+          corners: detectedCorners,
+          correctedDataUrl: finalResult.dataUrl,
+          correctedWidth: finalResult.width,
+          correctedHeight: finalResult.height,
+          detectedTypeLabel,
+          settings: finalSettings,
+        });
       }
-      return combined;
-    });
 
-    setIsProcessing(false);
-    setActiveStep(4);
-  }, [activeDocId]);
+      setDocuments((prev) => {
+        const combined = [...prev, ...newlyCreated];
+
+        // Smart Auto-Layout Switch when 2+ documents are present:
+        // If ID/Aadhaar cards -> Both Sides on 1 A4 Page
+        // If Full A4 Documents -> Separate A4 Pages
+        if (combined.length >= 2) {
+          const hasIdCard = combined.some(
+            (d) => d.settings.mode === 'aadhaar' || d.settings.mode === 'id_card'
+          );
+          if (hasIdCard) {
+            setA4Layout('both_sides_horizontal');
+          } else {
+            setA4Layout('separate_pages');
+          }
+        } else {
+          setA4Layout('single');
+        }
+
+        if (!activeDocId && newlyCreated.length > 0) {
+          setActiveDocId(newlyCreated[0].id);
+        } else if (newlyCreated.length > 0) {
+          setActiveDocId(newlyCreated[newlyCreated.length - 1].id);
+        }
+        return combined;
+      });
+
+      setIsProcessing(false);
+      setActiveStep(4);
+    },
+    [activeDocId]
+  );
 
   // Global Ctrl+V Paste Support
   useEffect(() => {
@@ -272,52 +306,58 @@ export default function DocumentScannerTool() {
     setDraggingCorner(null);
   };
 
-  // Auto-generate A4 Layout Items whenever layout/preset/margin/documents change
+  // Swap Front & Back Order (Doc #1 <-> Doc #2)
+  const swapFrontAndBack = () => {
+    if (documents.length < 2) return;
+    setDocuments((prev) => {
+      const copy = [...prev];
+      [copy[0], copy[1]] = [copy[1], copy[0]];
+      return copy;
+    });
+  };
+
+  // Auto-generate A4 Layout Items for Single-Page A4 Modes
   const rebuildA4Layout = useCallback(
     (
       layout: A4LayoutPreset,
       preset: OutputSizePreset,
       margin: number,
+      gap: number,
       docs: ScannedDocument[],
       currentActive: ScannedDocument | null
     ) => {
-      if (docs.length === 0) {
+      if (docs.length === 0 || layout === 'separate_pages') {
         setA4Items([]);
         return;
       }
+
       const isLandscape = preset === 'a4_landscape';
       const pageW = isLandscape ? A4_LANDSCAPE_MM.width : A4_PORTRAIT_MM.width;
       const pageH = isLandscape ? A4_LANDSCAPE_MM.height : A4_PORTRAIT_MM.height;
       const availW = Math.max(40, pageW - margin * 2);
       const availH = Math.max(40, pageH - margin * 2);
 
+      // Always pick Doc #1 as Front and Doc #2 as Back for 2-sided printing
+      const doc1 = docs[0];
+      const doc2 = docs.length > 1 ? docs[1] : docs[0];
       const primary = currentActive || docs[0];
-      const secondary = docs.length > 1 ? docs[1] : primary;
 
-      const fitBox = (
+      const fitInBox = (
         doc: ScannedDocument,
         boxX: number,
         boxY: number,
         boxW: number,
         boxH: number,
         uid: string,
-        label: string
+        label: string,
+        forceMaxWidthMm?: number
       ): A4PlacedItem => {
         const aspect = doc.correctedWidth / Math.max(1, doc.correctedHeight);
-        // If ID/Aadhaar card mode, keep realistic physical ID card size unless box is smaller
-        let w = boxW;
+        let w = forceMaxWidthMm ? Math.min(boxW, forceMaxWidthMm) : boxW;
         let h = w / aspect;
         if (h > boxH) {
           h = boxH;
           w = h * aspect;
-        }
-        if ((doc.settings.mode === 'aadhaar' || doc.settings.mode === 'id_card') && layout === 'front_back') {
-          const cardW = Math.min(boxW, 92);
-          const cardH = cardW / aspect;
-          if (cardH <= boxH) {
-            w = cardW;
-            h = cardH;
-          }
         }
         return {
           uid,
@@ -333,30 +373,85 @@ export default function DocumentScannerTool() {
       };
 
       if (layout === 'single') {
-        setA4Items([fitBox(primary, margin, margin, availW, availH, 'item_1', primary.name)]);
-      } else if (layout === 'front_back') {
-        if (isLandscape) {
-          const halfW = (availW - 10) / 2;
-          setA4Items([
-            fitBox(primary, margin, margin, halfW, availH, 'item_front', 'Front Side'),
-            fitBox(secondary, margin + halfW + 10, margin, halfW, availH, 'item_back', 'Back Side'),
-          ]);
-        } else {
-          const halfH = (availH - 12) / 2;
-          setA4Items([
-            fitBox(primary, margin, margin, availW, halfH, 'item_front', 'Front Side'),
-            fitBox(secondary, margin, margin + halfH + 12, availW, halfH, 'item_back', 'Back Side'),
-          ]);
-        }
+        const isId = primary.settings.mode === 'aadhaar' || primary.settings.mode === 'id_card';
+        setA4Items([
+          fitInBox(
+            primary,
+            margin,
+            margin,
+            availW,
+            availH,
+            'item_single',
+            primary.name,
+            isId ? 95 : undefined
+          ),
+        ]);
+      } else if (layout === 'both_sides_horizontal') {
+        // Side-by-Side (Aamne-Saamne) on 1 A4 Sheet — Best for Aadhaar / PAN / Voter / DL Cards
+        const halfW = (availW - gap) / 2;
+        const isCard =
+          doc1.settings.mode === 'aadhaar' ||
+          doc1.settings.mode === 'id_card' ||
+          doc2.settings.mode === 'aadhaar' ||
+          doc2.settings.mode === 'id_card';
+        const cardWidthLimit = isCard ? Math.min(halfW, 88) : halfW;
+
+        const aspect1 = doc1.correctedWidth / Math.max(1, doc1.correctedHeight);
+        const aspect2 = doc2.correctedWidth / Math.max(1, doc2.correctedHeight);
+        const w1 = cardWidthLimit;
+        const h1 = Math.min(availH, w1 / aspect1);
+        const w2 = cardWidthLimit;
+        const h2 = Math.min(availH, w2 / aspect2);
+
+        const totalPairW = w1 + gap + w2;
+        const startX = (pageW - totalPairW) / 2;
+        // Place neatly near top-center (22mm from top) just like standard cyber cafe Aadhaar prints
+        const startY = Math.max(margin, 22);
+
+        setA4Items([
+          {
+            uid: 'front_h',
+            docId: doc1.id,
+            label: 'Front Side',
+            dataUrl: doc1.correctedDataUrl,
+            xMm: Math.round(startX * 10) / 10,
+            yMm: Math.round(startY * 10) / 10,
+            widthMm: Math.round(w1 * 10) / 10,
+            heightMm: Math.round(h1 * 10) / 10,
+            aspectRatio: aspect1,
+          },
+          {
+            uid: 'back_h',
+            docId: doc2.id,
+            label: 'Back Side',
+            dataUrl: doc2.correctedDataUrl,
+            xMm: Math.round((startX + w1 + gap) * 10) / 10,
+            yMm: Math.round(startY * 10) / 10,
+            widthMm: Math.round(w2 * 10) / 10,
+            heightMm: Math.round(h2 * 10) / 10,
+            aspectRatio: aspect2,
+          },
+        ]);
+      } else if (layout === 'both_sides_vertical') {
+        // Top-Bottom (Upar-Neeche) on 1 A4 Sheet — Best for Passbook, Ration Card, Aadhaar, Any 2-Sided Doc
+        const halfH = (availH - gap) / 2;
+        const isCard =
+          doc1.settings.mode === 'aadhaar' || doc1.settings.mode === 'id_card';
+        const maxW = isCard ? 105 : availW;
+
+        setA4Items([
+          fitInBox(doc1, margin, margin, availW, halfH, 'front_v', 'Front Side', maxW),
+          fitInBox(doc2, margin, margin + halfH + gap, availW, halfH, 'back_v', 'Back Side', maxW),
+        ]);
       } else if (layout === 'grid_4') {
-        const cellW = (availW - 10) / 2;
-        const cellH = (availH - 10) / 2;
+        const cellW = (availW - gap) / 2;
+        const cellH = (availH - gap) / 2;
         const slots = [docs[0] || primary, docs[1] || primary, docs[2] || primary, docs[3] || primary];
         setA4Items([
-          fitBox(slots[0], margin, margin, cellW, cellH, 'grid_1', 'Slot 1'),
-          fitBox(slots[1], margin + cellW + 10, margin, cellW, cellH, 'grid_2', 'Slot 2'),
-          fitBox(slots[2], margin, margin + cellH + 10, cellW, cellH, 'grid_3', 'Slot 3'),
-          fitBox(slots[3], margin + cellW + 10, margin + cellH + 10, cellW, cellH, 'grid_4', 'Slot 4'),
+          fitInBox(slots[0], margin, margin, cellW, cellH, 'grid_1', 'Doc 1'),
+          fitInBox(slots[1], margin + cellW + gap, margin, cellW, cellH, 'grid_2', 'Doc 2'),
+          fitInBox(slots[2], margin, margin + cellH + gap, cellW, cellH, 'grid_3', 'Doc 3'),
+          fitInBox(slots[3], margin + cellW + gap, margin + cellH + gap, cellW, cellH, 'grid_4', 'Doc 4'),
         ]);
       }
     },
@@ -365,9 +460,9 @@ export default function DocumentScannerTool() {
 
   useEffect(() => {
     if (a4Layout !== 'custom') {
-      rebuildA4Layout(a4Layout, outputPreset, marginMm, documents, activeDoc);
+      rebuildA4Layout(a4Layout, outputPreset, marginMm, cardGapMm, documents, activeDoc);
     }
-  }, [a4Layout, outputPreset, marginMm, documents, activeDoc, rebuildA4Layout]);
+  }, [a4Layout, outputPreset, marginMm, cardGapMm, documents, activeDoc, rebuildA4Layout]);
 
   // A4 Interactive Drag & Resize
   const handleA4PointerMove = (e: React.PointerEvent) => {
@@ -405,8 +500,13 @@ export default function DocumentScannerTool() {
     if (!activeDoc) return;
     if (outputPreset === 'a4_portrait' || outputPreset === 'a4_landscape') {
       const orient = outputPreset === 'a4_portrait' ? 'portrait' : 'landscape';
-      const sheetUrl = await renderA4SheetToDataUrl(a4Items, orient, 'image/jpeg');
-      triggerDownload(sheetUrl, `${activeDoc.name}_A4.${ext}`);
+      if (a4Layout === 'separate_pages') {
+        const pageUrls = await renderSeparateA4PagesToDataUrls(documents, orient, marginMm, showCardBorder);
+        pageUrls.forEach((url, i) => triggerDownload(url, `${documents[i]?.name || 'Page'}_A4_Page${i + 1}.${ext}`));
+      } else {
+        const sheetUrl = await renderA4SheetToDataUrl(a4Items, orient, 'image/jpeg', showCardBorder);
+        triggerDownload(sheetUrl, `${activeDoc.name}_A4_1Page.${ext}`);
+      }
     } else {
       await downloadSingleFormattedImage(
         activeDoc.correctedDataUrl,
@@ -428,25 +528,91 @@ export default function DocumentScannerTool() {
   const handleDownloadA4Jpeg = async () => {
     if (!activeDoc) return;
     const orient = outputPreset === 'a4_landscape' ? 'landscape' : 'portrait';
-    const sheetUrl = await renderA4SheetToDataUrl(a4Items, orient, 'image/jpeg');
-    triggerDownload(sheetUrl, `${activeDoc.name}_A4_PrintReady.jpeg`);
+    if (a4Layout === 'separate_pages') {
+      const pageUrls = await renderSeparateA4PagesToDataUrls(documents, orient, marginMm, showCardBorder);
+      pageUrls.forEach((url, i) => triggerDownload(url, `${documents[i]?.name || 'Doc'}_A4_Page${i + 1}.jpeg`));
+    } else {
+      const sheetUrl = await renderA4SheetToDataUrl(a4Items, orient, 'image/jpeg', showCardBorder);
+      triggerDownload(sheetUrl, `${activeDoc.name}_A4_PrintReady.jpeg`);
+    }
   };
 
   const handleDownloadPdf = async () => {
     if (!activeDoc) return;
     await downloadExactPdf({
       preset: outputPreset,
+      a4Layout,
       items: a4Items,
+      documents,
+      marginMm,
+      showBorder: showCardBorder,
       singleDataUrl: activeDoc.correctedDataUrl,
       singleAspectRatio: activeDoc.correctedWidth / Math.max(1, activeDoc.correctedHeight),
       customWidthMm,
       customHeightMm,
-      filename: `${activeDoc.name}_${outputPreset}.pdf`,
+      filename:
+        a4Layout === 'separate_pages'
+          ? `DhamakaTools_${documents.length}Pages_A4.pdf`
+          : `${activeDoc.name}_1Page_PrintReady.pdf`,
     });
   };
 
-  const handlePrint = () => {
-    window.print();
+  // Fixed Zero-Blank-Page Direct Print Handler
+  const handlePrint = async () => {
+    if (!activeDoc) return;
+    setIsPrinting(true);
+    try {
+      const orient: 'portrait' | 'landscape' =
+        outputPreset === 'a4_landscape' ? 'landscape' : 'portrait';
+
+      if (
+        (outputPreset === 'a4_portrait' || outputPreset === 'a4_landscape') &&
+        a4Layout === 'separate_pages'
+      ) {
+        // Multi-Page A4 Print (Each doc on its own A4 page)
+        const pageUrls = await renderSeparateA4PagesToDataUrls(
+          documents,
+          orient,
+          marginMm,
+          showCardBorder
+        );
+        printCleanA4Pages(pageUrls, orient);
+      } else if (outputPreset === 'a4_portrait' || outputPreset === 'a4_landscape') {
+        // Strictly 1-Page A4 Print (Aadhaar Front+Back, Both Sides, 4-Grid, Single, Custom)
+        const sheetUrl = await renderA4SheetToDataUrl(a4Items, orient, 'image/jpeg', showCardBorder);
+        printCleanA4Pages([sheetUrl], orient);
+      } else {
+        // Non-A4 Direct Single Doc Print on 1 Clean A4 Page
+        const aspect = activeDoc.correctedWidth / Math.max(1, activeDoc.correctedHeight);
+        const wMm =
+          outputPreset === 'id_card'
+            ? ID_CARD_MM.width
+            : outputPreset === 'custom'
+            ? Math.min(190, customWidthMm)
+            : 185;
+        const hMm = Math.min(270, wMm / aspect);
+        const singleItem: A4PlacedItem = {
+          uid: 'direct_single',
+          docId: activeDoc.id,
+          label: activeDoc.name,
+          dataUrl: activeDoc.correctedDataUrl,
+          xMm: (A4_PORTRAIT_MM.width - wMm) / 2,
+          yMm: 20,
+          widthMm: wMm,
+          heightMm: hMm,
+          aspectRatio: aspect,
+        };
+        const sheetUrl = await renderA4SheetToDataUrl(
+          [singleItem],
+          'portrait',
+          'image/jpeg',
+          showCardBorder
+        );
+        printCleanA4Pages([sheetUrl], 'portrait');
+      }
+    } finally {
+      setIsPrinting(false);
+    }
   };
 
   const isLandscapeA4 = outputPreset === 'a4_landscape';
@@ -454,40 +620,10 @@ export default function DocumentScannerTool() {
 
   return (
     <div className="w-full max-w-7xl mx-auto px-4 py-6 font-sans text-slate-800">
-      {/* Dedicated Borderless A4 Print Stylesheet */}
-      <style jsx global>{`
-        @media print {
-          body * {
-            visibility: hidden !important;
-          }
-          #dhamaka-print-sheet,
-          #dhamaka-print-sheet * {
-            visibility: visible !important;
-          }
-          #dhamaka-print-sheet {
-            position: fixed !important;
-            left: 0 !important;
-            top: 0 !important;
-            width: ${isLandscapeA4 ? '297mm' : '210mm'} !important;
-            height: ${isLandscapeA4 ? '210mm' : '297mm'} !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            box-shadow: none !important;
-            border: none !important;
-            background: #ffffff !important;
-            z-index: 99999 !important;
-          }
-          @page {
-            size: A4 ${isLandscapeA4 ? 'landscape' : 'portrait'};
-            margin: 0;
-          }
-        }
-      `}</style>
-
       {/* Top Status & Workflow Progress Stepper */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-4 mb-6 shadow-sm no-print">
+      <div className="bg-white border border-slate-200 rounded-2xl p-4 mb-6 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
               100% Local Browser Privacy (No Server Upload)
@@ -501,7 +637,7 @@ export default function DocumentScannerTool() {
               onClick={() => fileInputRef.current?.click()}
               className="text-xs font-bold px-3.5 py-2 rounded-xl bg-slate-900 text-white hover:bg-purple-600 transition-colors"
             >
-              + Add Another Document (Front/Back)
+              + Add Back Side / Another Document
             </button>
           )}
         </div>
@@ -540,7 +676,10 @@ export default function DocumentScannerTool() {
         accept="image/jpeg,image/jpg,image/png,image/webp"
         multiple
         className="hidden"
-        onChange={(e) => e.target.files && handleFilesAdded(e.target.files)}
+        onChange={(e) => {
+          if (e.target.files) handleFilesAdded(e.target.files);
+          e.target.value = '';
+        }}
       />
 
       {/* Camera Modal */}
@@ -569,7 +708,7 @@ export default function DocumentScannerTool() {
         </div>
       )}
 
-      {/* STEP 1: UPLOAD AREA (Always accessible if no docs, or compact bar when docs exist) */}
+      {/* STEP 1: UPLOAD AREA */}
       {documents.length === 0 ? (
         <div
           onDragOver={(e) => e.preventDefault()}
@@ -586,8 +725,7 @@ export default function DocumentScannerTool() {
             Upload Crooked, Tilted, Upside-Down or Dark Document Photo
           </h2>
           <p className="text-slate-600 max-w-2xl mx-auto mb-8 text-sm md:text-base">
-            Supports Aadhaar Card (Front & Back), PAN, Voter ID, Driving Licence, Passport,
-            Marksheet, Certificates, Ration Card, Bank Passbook & A4 Forms (JPG, PNG, WEBP).
+            Aadhaar Front & Back ek saath select karein (1 A4 page par print ke liye) ya multiple A4 documents upload karein (alag-alag A4 pages ke liye).
           </p>
 
           <div className="flex flex-wrap items-center justify-center gap-4 mb-6">
@@ -595,7 +733,7 @@ export default function DocumentScannerTool() {
               onClick={() => fileInputRef.current?.click()}
               className="px-8 py-4 bg-purple-600 hover:bg-purple-700 text-white font-black rounded-2xl shadow-lg shadow-purple-200 transition-all"
             >
-              Browse Images (Single / Multiple)
+              Browse Images (Single / Front + Back)
             </button>
             <button
               onClick={startCamera}
@@ -606,7 +744,7 @@ export default function DocumentScannerTool() {
           </div>
 
           <p className="text-xs font-semibold text-slate-500">
-            Tip: Drag & drop files here or press <kbd className="px-2 py-0.5 bg-slate-200 rounded">Ctrl + V</kbd> to paste any screenshot/photo directly.
+            Tip: Drag & drop files here or press <kbd className="px-2 py-0.5 bg-slate-200 rounded">Ctrl + V</kbd> to paste directly.
           </p>
 
           {isProcessing && (
@@ -618,7 +756,7 @@ export default function DocumentScannerTool() {
         </div>
       ) : (
         <div className="space-y-8">
-          {/* Document Queue Bar (For Aadhaar Front + Back / Multiple Documents) */}
+          {/* Document Queue Bar */}
           <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3 overflow-x-auto pb-1">
               {documents.map((doc, idx) => (
@@ -638,7 +776,8 @@ export default function DocumentScannerTool() {
                   />
                   <div>
                     <p className="text-xs font-black text-slate-900">
-                      #{idx + 1} {doc.name.slice(0, 18)}
+                      {idx === 0 ? 'Front / #1' : idx === 1 ? 'Back / #2' : `#${idx + 1}`}:{' '}
+                      {doc.name.slice(0, 16)}
                     </p>
                     <p className="text-[11px] font-semibold text-purple-700">
                       {doc.detectedTypeLabel}
@@ -664,7 +803,15 @@ export default function DocumentScannerTool() {
               ))}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {documents.length >= 2 && (
+                <button
+                  onClick={swapFrontAndBack}
+                  className="px-3.5 py-2 text-xs font-bold rounded-xl bg-purple-50 text-purple-700 border border-purple-200 hover:bg-purple-100"
+                >
+                  ⇄ Swap Front / Back
+                </button>
+              )}
               <button
                 onClick={startCamera}
                 className="px-3.5 py-2 text-xs font-bold rounded-xl border border-slate-300 hover:bg-slate-100"
@@ -930,14 +1077,13 @@ export default function DocumentScannerTool() {
                 </div>
               </div>
 
-              {/* STEP 4: BEFORE & AFTER PREVIEW + INTERACTIVE 4-CORNER ADJUSTMENT */}
+              {/* STEP 4: BEFORE & AFTER PREVIEW + 4-CORNER ADJUSTMENT */}
               {compareMode === 'side_by_side' ? (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                  {/* LEFT PANEL: ORIGINAL + 4-CORNER DRAGGABLE HANDLES */}
                   <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm flex flex-col">
                     <div className="flex items-center justify-between mb-3">
                       <span className="text-xs font-black uppercase tracking-wider text-slate-600">
-                        LEFT: Original Image (Drag 4 Corners to Adjust Crop/Perspective)
+                        LEFT: Original Image (Drag 4 Corners to Adjust Crop)
                       </span>
                       <button
                         onClick={() => {
@@ -968,7 +1114,6 @@ export default function DocumentScannerTool() {
                           draggable={false}
                           className="max-h-[420px] w-auto block rounded"
                         />
-                        {/* SVG Quad Polygon Overlay */}
                         <svg
                           viewBox="0 0 100 100"
                           preserveAspectRatio="none"
@@ -988,7 +1133,6 @@ export default function DocumentScannerTool() {
                           />
                         </svg>
 
-                        {/* 4 Draggable Corner Handles */}
                         {(
                           ['topLeft', 'topRight', 'bottomRight', 'bottomLeft'] as CornerKey[]
                         ).map((key) => {
@@ -1010,11 +1154,10 @@ export default function DocumentScannerTool() {
                     </div>
                   </div>
 
-                  {/* RIGHT PANEL: AUTOMATICALLY CORRECTED IMAGE */}
                   <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm flex flex-col">
                     <div className="flex items-center justify-between mb-3">
                       <span className="text-xs font-black uppercase tracking-wider text-emerald-700">
-                        RIGHT: Automatically Corrected & Straightened ({activeDoc.correctedWidth} ×{' '}
+                        RIGHT: Automatically Corrected ({activeDoc.correctedWidth} ×{' '}
                         {activeDoc.correctedHeight} px)
                       </span>
                       <span className="text-xs font-bold text-slate-500">
@@ -1033,11 +1176,10 @@ export default function DocumentScannerTool() {
                   </div>
                 </div>
               ) : (
-                /* SPLIT SLIDER COMPARE VIEW */
                 <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
                   <div className="flex items-center justify-between mb-3">
                     <span className="text-xs font-black text-slate-700">
-                      Before (Left) vs After Auto-Fix (Right) — Move Slider to Inspect
+                      Before (Left) vs After Auto-Fix (Right)
                     </span>
                     <input
                       type="range"
@@ -1068,7 +1210,7 @@ export default function DocumentScannerTool() {
                 </div>
               )}
 
-              {/* STEP 5 & STEP 6: OUTPUT SIZE & A4 PAGE DESIGNER (SINGLE / FRONT-BACK / 4-UP / CUSTOM) */}
+              {/* STEP 5 & 6: OUTPUT SIZE & A4 PRINT DESIGNER */}
               <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
                   <div>
@@ -1076,18 +1218,17 @@ export default function DocumentScannerTool() {
                       Output Size & A4 Print Page Designer
                     </h3>
                     <p className="text-xs text-slate-500">
-                      Print Aadhaar Front & Back on one A4 page, arrange multiple docs, or drag/resize freely.
+                      Choose &ldquo;Both Sides on 1 A4 Page&rdquo; for Aadhaar/ID cards, or &ldquo;Alag-Alag A4 Pages&rdquo; for multi-page A4 documents.
                     </p>
                   </div>
 
-                  {/* Output Size Selector */}
                   <div className="flex flex-wrap gap-2">
                     {(
                       [
-                        { id: 'original', label: 'Original Size' },
-                        { id: 'id_card', label: 'Aadhaar / ID Card (85.6×54mm)' },
                         { id: 'a4_portrait', label: 'A4 Portrait (210×297mm)' },
                         { id: 'a4_landscape', label: 'A4 Landscape (297×210mm)' },
+                        { id: 'id_card', label: 'Single ID Card (85.6×54mm)' },
+                        { id: 'original', label: 'Original Size' },
                         { id: 'custom', label: 'Custom Size (mm)' },
                       ] as { id: OutputSizePreset; label: string }[]
                     ).map((opt) => (
@@ -1109,7 +1250,6 @@ export default function DocumentScannerTool() {
                   </div>
                 </div>
 
-                {/* Custom mm inputs if Custom Size chosen */}
                 {outputPreset === 'custom' && (
                   <div className="flex flex-wrap items-center gap-4 mb-5 p-4 bg-slate-50 rounded-xl border border-slate-200 text-xs font-bold">
                     <label className="flex items-center gap-2">
@@ -1137,34 +1277,68 @@ export default function DocumentScannerTool() {
                   </div>
                 )}
 
-                {/* A4 Layout Controls (When A4 Portrait or Landscape is selected) */}
                 {(outputPreset === 'a4_portrait' || outputPreset === 'a4_landscape') && (
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                    {/* Left Controls */}
+                    {/* Left A4 Print Mode Controls */}
                     <div className="lg:col-span-4 space-y-4 bg-slate-50 p-4 rounded-xl border border-slate-200">
                       <div>
                         <label className="block text-xs font-black text-slate-700 mb-2">
-                          A4 Multi-Document Layout
+                          Print Page Mode (1 Page vs Multi-Page)
                         </label>
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-1 gap-2">
                           {(
                             [
-                              { id: 'single', label: '1 Document (Fit A4)' },
-                              { id: 'front_back', label: '2 Docs (Aadhaar Front+Back)' },
-                              { id: 'grid_4', label: '4 Docs Grid' },
-                              { id: 'custom', label: 'Custom Free Position' },
-                            ] as { id: A4LayoutPreset; label: string }[]
+                              {
+                                id: 'both_sides_horizontal',
+                                label: 'Both Sides on 1 A4 (Aamne-Saamne / Aadhaar Card)',
+                                badge: '1 Page',
+                              },
+                              {
+                                id: 'both_sides_vertical',
+                                label: 'Both Sides on 1 A4 (Upar-Neeche / Any 2-Sided Doc)',
+                                badge: '1 Page',
+                              },
+                              {
+                                id: 'separate_pages',
+                                label: `Alag-Alag A4 Pages (Har Doc Naye Page Par)`,
+                                badge: `${documents.length} Pages`,
+                              },
+                              {
+                                id: 'single',
+                                label: 'Single Selected Doc (Fit 1 A4)',
+                                badge: '1 Page',
+                              },
+                              {
+                                id: 'grid_4',
+                                label: '4 Docs Grid on 1 A4 Sheet',
+                                badge: '1 Page',
+                              },
+                              {
+                                id: 'custom',
+                                label: 'Custom Free Position (Drag & Resize)',
+                                badge: '1 Page',
+                              },
+                            ] as { id: A4LayoutPreset; label: string; badge: string }[]
                           ).map((l) => (
                             <button
                               key={l.id}
                               onClick={() => setA4Layout(l.id)}
-                              className={`p-2.5 rounded-xl text-xs font-bold border text-left transition-all ${
+                              className={`p-2.5 rounded-xl text-xs font-bold border text-left flex items-center justify-between gap-2 transition-all ${
                                 a4Layout === l.id
-                                  ? 'bg-slate-900 text-white border-slate-900'
+                                  ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
                                   : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
                               }`}
                             >
-                              {l.label}
+                              <span>{l.label}</span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] shrink-0 ${
+                                  a4Layout === l.id
+                                    ? 'bg-purple-500 text-white'
+                                    : 'bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                {l.badge}
+                              </span>
                             </button>
                           ))}
                         </div>
@@ -1178,159 +1352,213 @@ export default function DocumentScannerTool() {
                         <input
                           type="range"
                           min={0}
-                          max={35}
+                          max={30}
                           value={marginMm}
                           onChange={(e) => setMarginMm(parseInt(e.target.value, 10))}
                           className="w-full accent-purple-600"
                         />
                       </div>
 
-                      {/* Add any uploaded document onto the A4 canvas */}
-                      <div>
-                        <span className="block text-xs font-black text-slate-700 mb-2">
-                          Add Document to A4 Sheet
-                        </span>
-                        <div className="flex flex-wrap gap-2">
-                          {documents.map((d, i) => (
-                            <button
-                              key={d.id}
-                              onClick={() => {
-                                setA4Layout('custom');
-                                const aspect = d.correctedWidth / Math.max(1, d.correctedHeight);
-                                const wMm = 85.6;
-                                const hMm = Math.round((wMm / aspect) * 10) / 10;
-                                setA4Items((prev) => [
-                                  ...prev,
-                                  {
-                                    uid: `custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                                    docId: d.id,
-                                    label: d.name,
-                                    dataUrl: d.correctedDataUrl,
-                                    xMm: marginMm + prev.length * 8,
-                                    yMm: marginMm + prev.length * 12,
-                                    widthMm: wMm,
-                                    heightMm: hMm,
-                                    aspectRatio: aspect,
-                                  },
-                                ]);
-                              }}
-                              className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-bold hover:border-purple-600"
-                            >
-                              + Place Doc #{i + 1}
-                            </button>
-                          ))}
+                      {a4Layout !== 'separate_pages' && a4Layout !== 'single' && (
+                        <div>
+                          <div className="flex justify-between text-xs font-bold mb-1">
+                            <span>Gap Between Front & Back</span>
+                            <span>{cardGapMm} mm</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={2}
+                            max={25}
+                            value={cardGapMm}
+                            onChange={(e) => setCardGapMm(parseInt(e.target.value, 10))}
+                            className="w-full accent-purple-600"
+                          />
                         </div>
-                      </div>
+                      )}
 
-                      <button
-                        onClick={() =>
-                          rebuildA4Layout(
-                            a4Layout === 'custom' ? 'single' : a4Layout,
-                            outputPreset,
-                            marginMm,
-                            documents,
-                            activeDoc
-                          )
-                        }
-                        className="w-full py-2 text-xs font-bold bg-purple-100 text-purple-800 rounded-xl hover:bg-purple-200"
-                      >
-                        Auto-Center & Align on A4
-                      </button>
+                      <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={showCardBorder}
+                          onChange={(e) => setShowCardBorder(e.target.checked)}
+                          className="w-4 h-4 accent-purple-600"
+                        />
+                        Add Light Cutting Border (Easy Scissors Cut)
+                      </label>
+
+                      {a4Layout === 'custom' && (
+                        <div>
+                          <span className="block text-xs font-black text-slate-700 mb-2">
+                            Add Any Doc to Custom A4 Sheet
+                          </span>
+                          <div className="flex flex-wrap gap-2">
+                            {documents.map((d, i) => (
+                              <button
+                                key={d.id}
+                                onClick={() => {
+                                  const aspect = d.correctedWidth / Math.max(1, d.correctedHeight);
+                                  const wMm = 85.6;
+                                  const hMm = Math.round((wMm / aspect) * 10) / 10;
+                                  setA4Items((prev) => [
+                                    ...prev,
+                                    {
+                                      uid: `custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                                      docId: d.id,
+                                      label: d.name,
+                                      dataUrl: d.correctedDataUrl,
+                                      xMm: marginMm + prev.length * 8,
+                                      yMm: marginMm + prev.length * 12,
+                                      widthMm: wMm,
+                                      heightMm: hMm,
+                                      aspectRatio: aspect,
+                                    },
+                                  ]);
+                                }}
+                                className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-bold hover:border-purple-600"
+                              >
+                                + Place Doc #{i + 1}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
 
-                    {/* STEP 7: LIVE INTERACTIVE A4 PAGE PREVIEW (Also used directly by Print CSS) */}
+                    {/* STEP 7: LIVE FINAL A4 PREVIEW */}
                     <div className="lg:col-span-8 bg-slate-200/80 p-6 rounded-2xl flex flex-col items-center justify-center">
-                      <span className="text-xs font-bold text-slate-600 mb-3">
-                        Final A4 Preview ({currentA4Dimensions.width} × {currentA4Dimensions.height} mm) — Drag image to move, drag bottom-right corner to resize
-                      </span>
+                      {a4Layout === 'separate_pages' ? (
+                        <>
+                          <span className="text-xs font-black text-purple-800 bg-purple-100 px-3 py-1 rounded-full mb-4">
+                            Multi-Page Preview: Total {documents.length} Separate A4 Pages Print Honge
+                          </span>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 w-full">
+                            {documents.map((doc, idx) => (
+                              <div key={doc.id} className="flex flex-col items-center">
+                                <span className="text-xs font-bold text-slate-600 mb-1.5">
+                                  Page {idx + 1} — {doc.name}
+                                </span>
+                                <div
+                                  style={{
+                                    aspectRatio: `${currentA4Dimensions.width} / ${currentA4Dimensions.height}`,
+                                    padding: `${(marginMm / currentA4Dimensions.width) * 100}%`,
+                                  }}
+                                  className="w-full max-w-[260px] bg-white shadow-xl border border-slate-300 flex items-center justify-center overflow-hidden"
+                                >
+                                  <img
+                                    src={doc.correctedDataUrl}
+                                    alt={doc.name}
+                                    className={`max-w-full max-h-full object-contain ${
+                                      showCardBorder ? 'border border-slate-300' : ''
+                                    }`}
+                                  />
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <span className="text-xs font-black text-emerald-800 bg-emerald-100 px-3 py-1 rounded-full mb-3">
+                            Strictly 1 A4 Page Print Preview ({currentA4Dimensions.width} ×{' '}
+                            {currentA4Dimensions.height} mm) — Drag to Move / Corner to Resize
+                          </span>
 
-                      <div
-                        id="dhamaka-print-sheet"
-                        ref={a4SheetRef}
-                        onPointerMove={handleA4PointerMove}
-                        onPointerUp={() => setDraggingA4(null)}
-                        onPointerLeave={() => setDraggingA4(null)}
-                        style={{
-                          aspectRatio: `${currentA4Dimensions.width} / ${currentA4Dimensions.height}`,
-                        }}
-                        className={`relative bg-white shadow-2xl border border-slate-300 overflow-hidden select-none touch-none ${
-                          isLandscapeA4 ? 'w-full max-w-[640px]' : 'w-full max-w-[420px]'
-                        }`}
-                      >
-                        {a4Items.map((item) => {
-                          const leftPct = (item.xMm / currentA4Dimensions.width) * 100;
-                          const topPct = (item.yMm / currentA4Dimensions.height) * 100;
-                          const widthPct = (item.widthMm / currentA4Dimensions.width) * 100;
-                          const heightPct = (item.heightMm / currentA4Dimensions.height) * 100;
-                          const isSelected = selectedA4Uid === item.uid;
+                          <div
+                            ref={a4SheetRef}
+                            onPointerMove={handleA4PointerMove}
+                            onPointerUp={() => setDraggingA4(null)}
+                            onPointerLeave={() => setDraggingA4(null)}
+                            style={{
+                              aspectRatio: `${currentA4Dimensions.width} / ${currentA4Dimensions.height}`,
+                            }}
+                            className={`relative bg-white shadow-2xl border border-slate-300 overflow-hidden select-none touch-none ${
+                              isLandscapeA4 ? 'w-full max-w-[640px]' : 'w-full max-w-[420px]'
+                            }`}
+                          >
+                            {a4Items.map((item) => {
+                              const leftPct = (item.xMm / currentA4Dimensions.width) * 100;
+                              const topPct = (item.yMm / currentA4Dimensions.height) * 100;
+                              const widthPct = (item.widthMm / currentA4Dimensions.width) * 100;
+                              const heightPct = (item.heightMm / currentA4Dimensions.height) * 100;
+                              const isSelected = selectedA4Uid === item.uid;
 
-                          return (
-                            <div
-                              key={item.uid}
-                              onPointerDown={(e) => {
-                                e.stopPropagation();
-                                setSelectedA4Uid(item.uid);
-                                setDraggingA4({
-                                  uid: item.uid,
-                                  mode: 'move',
-                                  startX: e.clientX,
-                                  startY: e.clientY,
-                                  origXMm: item.xMm,
-                                  origYMm: item.yMm,
-                                  origWMm: item.widthMm,
-                                  origHMm: item.heightMm,
-                                });
-                              }}
-                              style={{
-                                left: `${leftPct}%`,
-                                top: `${topPct}%`,
-                                width: `${widthPct}%`,
-                                height: `${heightPct}%`,
-                              }}
-                              className={`absolute cursor-move group ${
-                                isSelected ? 'ring-2 ring-purple-600' : 'hover:ring-1 hover:ring-purple-400'
-                              }`}
-                            >
-                              <img
-                                src={item.dataUrl}
-                                alt={item.label}
-                                draggable={false}
-                                className="w-full h-full object-fill block"
-                              />
-                              {/* Resize Handle (Hidden during Print) */}
-                              <div
-                                onPointerDown={(e) => {
-                                  e.stopPropagation();
-                                  setSelectedA4Uid(item.uid);
-                                  setDraggingA4({
-                                    uid: item.uid,
-                                    mode: 'resize',
-                                    startX: e.clientX,
-                                    startY: e.clientY,
-                                    origXMm: item.xMm,
-                                    origYMm: item.yMm,
-                                    origWMm: item.widthMm,
-                                    origHMm: item.heightMm,
-                                  });
-                                }}
-                                className="no-print absolute -right-2 -bottom-2 w-4 h-4 bg-purple-600 border-2 border-white rounded-full cursor-nwse-resize opacity-80 group-hover:opacity-100"
-                                title="Drag to Resize"
-                              />
-                            </div>
-                          );
-                        })}
-                      </div>
+                              return (
+                                <div
+                                  key={item.uid}
+                                  onPointerDown={(e) => {
+                                    e.stopPropagation();
+                                    setSelectedA4Uid(item.uid);
+                                    setDraggingA4({
+                                      uid: item.uid,
+                                      mode: 'move',
+                                      startX: e.clientX,
+                                      startY: e.clientY,
+                                      origXMm: item.xMm,
+                                      origYMm: item.yMm,
+                                      origWMm: item.widthMm,
+                                      origHMm: item.heightMm,
+                                    });
+                                  }}
+                                  style={{
+                                    left: `${leftPct}%`,
+                                    top: `${topPct}%`,
+                                    width: `${widthPct}%`,
+                                    height: `${heightPct}%`,
+                                  }}
+                                  className={`absolute cursor-move group ${
+                                    showCardBorder ? 'border border-slate-400' : ''
+                                  } ${
+                                    isSelected
+                                      ? 'ring-2 ring-purple-600'
+                                      : 'hover:ring-1 hover:ring-purple-400'
+                                  }`}
+                                >
+                                  <img
+                                    src={item.dataUrl}
+                                    alt={item.label}
+                                    draggable={false}
+                                    className="w-full h-full object-fill block"
+                                  />
+                                  <div
+                                    onPointerDown={(e) => {
+                                      e.stopPropagation();
+                                      setSelectedA4Uid(item.uid);
+                                      setDraggingA4({
+                                        uid: item.uid,
+                                        mode: 'resize',
+                                        startX: e.clientX,
+                                        startY: e.clientY,
+                                        origXMm: item.xMm,
+                                        origYMm: item.yMm,
+                                        origWMm: item.widthMm,
+                                        origHMm: item.heightMm,
+                                      });
+                                    }}
+                                    className="absolute -right-2 -bottom-2 w-4 h-4 bg-purple-600 border-2 border-white rounded-full cursor-nwse-resize opacity-80 group-hover:opacity-100"
+                                    title="Drag to Resize"
+                                  />
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </>
+                      )}
                     </div>
                   </div>
                 )}
 
-                {/* Non-A4 Direct Single Preview + Hidden Print Target */}
                 {outputPreset !== 'a4_portrait' && outputPreset !== 'a4_landscape' && (
                   <div className="bg-slate-100 rounded-2xl p-6 flex flex-col items-center">
                     <span className="text-xs font-bold text-slate-600 mb-3">
-                      Final Output Preview ({outputPreset === 'id_card' ? `${ID_CARD_MM.width} × ${ID_CARD_MM.height} mm` : outputPreset === 'custom' ? `${customWidthMm} × ${customHeightMm} mm` : `${activeDoc.correctedWidth} × ${activeDoc.correctedHeight} px`})
+                      Final Output Preview (
+                      {outputPreset === 'id_card'
+                        ? `${ID_CARD_MM.width} × ${ID_CARD_MM.height} mm`
+                        : outputPreset === 'custom'
+                        ? `${customWidthMm} × ${customHeightMm} mm`
+                        : `${activeDoc.correctedWidth} × ${activeDoc.correctedHeight} px`}
+                      )
                     </span>
-                    <div id="dhamaka-print-sheet" className="bg-white p-2 shadow-lg rounded-lg inline-block">
+                    <div className="bg-white p-2 shadow-lg rounded-lg inline-block">
                       <img
                         src={activeDoc.correctedDataUrl}
                         alt="Final Output"
@@ -1347,11 +1575,12 @@ export default function DocumentScannerTool() {
                   <div>
                     <h3 className="text-xl font-black">Final Export & Direct A4 Print</h3>
                     <p className="text-xs text-slate-300">
-                      High-resolution print-ready files with preserved QR codes, photos, and exact A4 dimensions.
+                      {a4Layout === 'separate_pages'
+                        ? `Ready to export/print ${documents.length} separate A4 pages.`
+                        : 'Ready to export/print strictly on 1 clean A4 page (Zero extra blank pages).'}
                     </p>
                   </div>
 
-                  {/* 3 Primary Final Action Buttons */}
                   <div className="flex flex-wrap items-center gap-3">
                     <button
                       onClick={() => handleDownloadJpeg('jpeg')}
@@ -1367,14 +1596,14 @@ export default function DocumentScannerTool() {
                     </button>
                     <button
                       onClick={handlePrint}
-                      className="px-6 py-3.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black rounded-xl text-sm shadow-lg transition-all"
+                      disabled={isPrinting}
+                      className="px-6 py-3.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black rounded-xl text-sm shadow-lg transition-all disabled:opacity-60"
                     >
-                      PRINT DOCUMENT
+                      {isPrinting ? 'PREPARING PRINT...' : 'PRINT DOCUMENT'}
                     </button>
                   </div>
                 </div>
 
-                {/* All 6 Specific Download Format Buttons */}
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 pt-4 border-t border-slate-800 text-xs font-bold">
                   <button
                     onClick={() =>
