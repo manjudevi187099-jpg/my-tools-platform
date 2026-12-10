@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabase } from '../../../../../lib/supabase';
+export const dynamic = 'force-dynamic';
 
 // GET: Print Agent fetches ONLY verified & print-authorized jobs (supports shopId OR shopCode)
 export async function GET(req: NextRequest) {
