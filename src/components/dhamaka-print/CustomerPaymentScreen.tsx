@@ -15,7 +15,6 @@ import {
   Point,
 } from '../../types/documentScanner';
 import {
-  detectAutoOrientation,
   detectDocumentCorners,
   getDefaultCorners,
   getDefaultSettingsForMode,
@@ -31,6 +30,9 @@ interface Props {
 type UploadJobType = 'standard_doc' | 'id_front_back';
 type CornerKey = keyof FourCorners;
 
+const A4_W_MM = 210;
+const A4_H_MM = 297;
+
 interface EditableImageSlot {
   id: string;
   label: string;
@@ -43,6 +45,16 @@ interface EditableImageSlot {
   correctedHeight: number;
 }
 
+interface A4PreviewBox {
+  uid: 'front' | 'back';
+  label: string;
+  xMm: number;
+  yMm: number;
+  widthMm: number;
+  heightMm: number;
+  aspectRatio: number;
+}
+
 function loadImg(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -52,56 +64,36 @@ function loadImg(src: string): Promise<HTMLImageElement> {
   });
 }
 
-function drawFittedImage(
-  ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
-  boxX: number,
-  boxY: number,
-  boxW: number,
-  boxH: number,
-  border: boolean,
-  isBw: boolean
-) {
-  const aspect = img.naturalWidth / Math.max(1, img.naturalHeight);
-  let drawW = boxW;
-  let drawH = drawW / aspect;
-  if (drawH > boxH) {
-    drawH = boxH;
-    drawW = drawH * aspect;
-  }
-
-  const x = boxX + (boxW - drawW) / 2;
-  const y = boxY + (boxH - drawH) / 2;
-
-  ctx.save();
-  if (isBw) {
-    ctx.filter = 'grayscale(100%) contrast(108%)';
-  }
-  ctx.drawImage(img, x, y, drawW, drawH);
-  ctx.restore();
-
-  if (border) {
-    ctx.strokeStyle = '#94a3b8';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(x, y, drawW, drawH);
-  }
+function getSafePrintSettings(mode: DocumentMode): EnhancementSettings {
+  const base = getDefaultSettingsForMode(mode);
+  return {
+    ...base,
+    rotation: 0,
+    fineAngle: 0,
+    // Balanced print-safe defaults so stamps, watermarks & light Hindi text never fade out
+    shadowRemoval: 25,
+    brightness: 2,
+    contrast: 12,
+    sharpness: 30,
+    cleanWhiteBg: false,
+    preserveAspectRatio: false,
+  };
 }
 
 /**
- * Generates an actual print-ready A4 JPEG (210x297mm @ 200 DPI -> 1654x2339px)
- * using the customer's cropped, brightened, contrast-fixed images.
+ * Generates exact 210x297mm print-ready A4 JPEG (1654x2339px @ 200 DPI)
+ * matching the customer's exact dragged/resized box positions on the A4 preview.
  */
-async function buildA4PrintReadyJpeg(
-  mode: UploadJobType,
+async function renderFinalA4JpegFromBoxes(
+  boxes: A4PreviewBox[],
   front: EditableImageSlot | null,
   back: EditableImageSlot | null,
-  idArrangement: 'side_by_side' | 'top_bottom',
   showBorder: boolean,
   isBw: boolean
 ): Promise<string> {
   const W = 1654; // 210mm @ 200 DPI
   const H = 2339; // 297mm @ 200 DPI
-  const margin = 95; // ~12mm
+  const pxPerMm = W / A4_W_MM;
 
   const canvas = document.createElement('canvas');
   canvas.width = W;
@@ -110,41 +102,28 @@ async function buildA4PrintReadyJpeg(
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, W, H);
 
-  if (mode === 'id_front_back') {
-    if (idArrangement === 'side_by_side') {
-      const cardW = 690;
-      const cardH = 440;
-      const gap = 70;
-      const startX = (W - (cardW * 2 + gap)) / 2;
-      const startY = 180;
+  for (const box of boxes) {
+    const slot = box.uid === 'front' ? front : back;
+    if (!slot) continue;
 
-      if (front) {
-        const img1 = await loadImg(front.correctedDataUrl);
-        drawFittedImage(ctx, img1, startX, startY, cardW, cardH, showBorder, isBw);
-      }
-      if (back) {
-        const img2 = await loadImg(back.correctedDataUrl);
-        drawFittedImage(ctx, img2, startX + cardW + gap, startY, cardW, cardH, showBorder, isBw);
-      }
-    } else {
-      const cardW = 860;
-      const cardH = 540;
-      const gap = 90;
-      const startX = (W - cardW) / 2;
-      const startY = 220;
+    const img = await loadImg(slot.correctedDataUrl);
+    const x = Math.round(box.xMm * pxPerMm);
+    const y = Math.round(box.yMm * pxPerMm);
+    const w = Math.round(box.widthMm * pxPerMm);
+    const h = Math.round(box.heightMm * pxPerMm);
 
-      if (front) {
-        const img1 = await loadImg(front.correctedDataUrl);
-        drawFittedImage(ctx, img1, startX, startY, cardW, cardH, showBorder, isBw);
-      }
-      if (back) {
-        const img2 = await loadImg(back.correctedDataUrl);
-        drawFittedImage(ctx, img2, startX, startY + cardH + gap, cardW, cardH, showBorder, isBw);
-      }
+    ctx.save();
+    if (isBw) {
+      ctx.filter = 'grayscale(100%)';
     }
-  } else if (front) {
-    const img = await loadImg(front.correctedDataUrl);
-    drawFittedImage(ctx, img, margin, margin, W - margin * 2, H - margin * 2, showBorder, isBw);
+    ctx.drawImage(img, x, y, w, h);
+    ctx.restore();
+
+    if (showBorder) {
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(x, y, w, h);
+    }
   }
 
   return canvas.toDataURL('image/jpeg', 0.94);
@@ -171,10 +150,25 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
   const cornerBoxRef = useRef<HTMLDivElement | null>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Interactive A4 Sheet Drag & Resize State
+  const [a4Boxes, setA4Boxes] = useState<A4PreviewBox[]>([]);
+  const [selectedBoxUid, setSelectedBoxUid] = useState<'front' | 'back' | null>(null);
+  const [freeStretch, setFreeStretch] = useState<boolean>(false);
+  const [draggingA4, setDraggingA4] = useState<{
+    uid: 'front' | 'back';
+    mode: 'move' | 'resize';
+    startX: number;
+    startY: number;
+    origXMm: number;
+    origYMm: number;
+    origWMm: number;
+    origHMm: number;
+  } | null>(null);
+  const a4PreviewRef = useRef<HTMLDivElement | null>(null);
+
   // A4 Layout & Print Settings
   const [idArrangement, setIdArrangement] = useState<'side_by_side' | 'top_bottom'>('side_by_side');
   const [showBorder, setShowBorder] = useState<boolean>(true);
-  const [autoA4PreviewUrl, setAutoA4PreviewUrl] = useState<string | null>(null);
   const [isProcessingImg, setIsProcessingImg] = useState<boolean>(false);
 
   // Live Camera Modal State
@@ -204,12 +198,152 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
 
   const activeEditItem = editingSide === 'back' && jobType === 'id_front_back' ? backItem : frontItem;
 
-  // Load OpenCV.js in background for high-accuracy auto corner detection
   useEffect(() => {
     loadOpenCV().then((ready) => setCvReady(ready));
   }, []);
 
-  // Re-run CV processing pipeline on a slot (Front or Back)
+  // Build clean default A4 boxes whenever layout preset or uploaded slots change
+  const buildDefaultA4Boxes = useCallback(
+    (
+      mode: UploadJobType,
+      arrangement: 'side_by_side' | 'top_bottom',
+      front: EditableImageSlot | null,
+      back: EditableImageSlot | null
+    ): A4PreviewBox[] => {
+      const result: A4PreviewBox[] = [];
+
+      if (mode === 'standard_doc' && front) {
+        const margin = 10;
+        const maxW = A4_W_MM - margin * 2;
+        const maxH = A4_H_MM - margin * 2;
+        const aspect = front.correctedWidth / Math.max(1, front.correctedHeight);
+        let w = maxW;
+        let h = w / aspect;
+        if (h > maxH) {
+          h = maxH;
+          w = h * aspect;
+        }
+        result.push({
+          uid: 'front',
+          label: 'Document',
+          xMm: Math.round(((A4_W_MM - w) / 2) * 10) / 10,
+          yMm: Math.round(((A4_H_MM - h) / 2) * 10) / 10,
+          widthMm: Math.round(w * 10) / 10,
+          heightMm: Math.round(h * 10) / 10,
+          aspectRatio: aspect,
+        });
+        return result;
+      }
+
+      if (mode === 'id_front_back') {
+        if (arrangement === 'side_by_side') {
+          const cardW = 88;
+          const gap = 10;
+          const startX = (A4_W_MM - (cardW * 2 + gap)) / 2;
+          const startY = 22;
+
+          if (front) {
+            const a1 = front.correctedWidth / Math.max(1, front.correctedHeight);
+            const h1 = Math.min(110, cardW / a1);
+            result.push({
+              uid: 'front',
+              label: 'Front',
+              xMm: Math.round(startX * 10) / 10,
+              yMm: startY,
+              widthMm: cardW,
+              heightMm: Math.round(h1 * 10) / 10,
+              aspectRatio: a1,
+            });
+          }
+          if (back) {
+            const a2 = back.correctedWidth / Math.max(1, back.correctedHeight);
+            const h2 = Math.min(110, cardW / a2);
+            result.push({
+              uid: 'back',
+              label: 'Back',
+              xMm: Math.round((startX + cardW + gap) * 10) / 10,
+              yMm: startY,
+              widthMm: cardW,
+              heightMm: Math.round(h2 * 10) / 10,
+              aspectRatio: a2,
+            });
+          }
+        } else {
+          const cardW = 108;
+          const gap = 14;
+          const startX = (A4_W_MM - cardW) / 2;
+          let currentY = 24;
+
+          if (front) {
+            const a1 = front.correctedWidth / Math.max(1, front.correctedHeight);
+            const h1 = Math.min(115, cardW / a1);
+            result.push({
+              uid: 'front',
+              label: 'Front',
+              xMm: Math.round(startX * 10) / 10,
+              yMm: currentY,
+              widthMm: cardW,
+              heightMm: Math.round(h1 * 10) / 10,
+              aspectRatio: a1,
+            });
+            currentY += h1 + gap;
+          }
+          if (back) {
+            const a2 = back.correctedWidth / Math.max(1, back.correctedHeight);
+            const h2 = Math.min(115, cardW / a2);
+            result.push({
+              uid: 'back',
+              label: 'Back',
+              xMm: Math.round(startX * 10) / 10,
+              yMm: Math.round(currentY * 10) / 10,
+              widthMm: cardW,
+              heightMm: Math.round(h2 * 10) / 10,
+              aspectRatio: a2,
+            });
+          }
+        }
+      }
+
+      return result;
+    },
+    []
+  );
+
+  // Sync box dimensions when a new file is added/removed or arrangement changes
+  useEffect(() => {
+    setA4Boxes(buildDefaultA4Boxes(jobType, idArrangement, frontItem, backItem));
+  }, [jobType, idArrangement, frontItem?.id, backItem?.id, buildDefaultA4Boxes]);
+
+  // Keep existing box positions when user rotates or crops an existing image, just update aspect ratio
+  useEffect(() => {
+    setA4Boxes((prev) =>
+      prev.map((box) => {
+        const slot = box.uid === 'front' ? frontItem : backItem;
+        if (!slot) return box;
+        const newAspect = slot.correctedWidth / Math.max(1, slot.correctedHeight);
+        if (Math.abs(newAspect - box.aspectRatio) < 0.02) return box;
+        let newW = box.widthMm;
+        let newH = newW / newAspect;
+        if (box.yMm + newH > A4_H_MM - 4) {
+          newH = Math.max(25, A4_H_MM - 4 - box.yMm);
+          newW = Math.min(A4_W_MM - 4 - box.xMm, newH * newAspect);
+        }
+        return {
+          ...box,
+          widthMm: Math.round(newW * 10) / 10,
+          heightMm: Math.round(newH * 10) / 10,
+          aspectRatio: newAspect,
+        };
+      })
+    );
+  }, [
+    frontItem?.correctedWidth,
+    frontItem?.correctedHeight,
+    backItem?.correctedWidth,
+    backItem?.correctedHeight,
+  ]);
+
+  // Re-run CV processing pipeline on a slot
   const reprocessSlot = useCallback(
     (
       side: 'front' | 'back',
@@ -218,7 +352,6 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
       newSettings: EnhancementSettings,
       immediate = false
     ) => {
-      // Immediately update UI controls/corners for zero lag
       const optimistic: EditableImageSlot = {
         ...slot,
         corners: newCorners,
@@ -253,36 +386,6 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
     []
   );
 
-  // Rebuild Live Auto A4 Sheet Preview whenever corrected images or layout changes
-  useEffect(() => {
-    if (!frontItem && !(jobType === 'id_front_back' && backItem)) {
-      setAutoA4PreviewUrl(null);
-      return;
-    }
-
-    let cancelled = false;
-    buildA4PrintReadyJpeg(
-      jobType,
-      frontItem,
-      jobType === 'id_front_back' ? backItem : null,
-      idArrangement,
-      showBorder,
-      colorMode === 'bw'
-    ).then((url) => {
-      if (!cancelled) setAutoA4PreviewUrl(url);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    jobType,
-    frontItem?.correctedDataUrl,
-    backItem?.correctedDataUrl,
-    idArrangement,
-    showBorder,
-    colorMode,
-  ]);
-
   // Live poll order status
   useEffect(() => {
     if (!activeOrder) return;
@@ -297,7 +400,40 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
     return () => clearInterval(interval);
   }, [activeOrder?.id]);
 
-  // Load uploaded or camera-captured image + Run Auto Crop, Auto Orientation & Auto Contrast
+  // Delete / Clear Handlers (No browser refresh needed!)
+  const handleDeletePdf = () => {
+    if (pdfPreviewUrl) URL.revokeObjectURL(pdfPreviewUrl);
+    setPdfFile(null);
+    setPdfPreviewUrl(null);
+    setTotalPages(1);
+    setErrorMsg(null);
+  };
+
+  const handleDeleteSlot = (side: 'front' | 'back') => {
+    if (side === 'front') {
+      setFrontItem(null);
+      if (backItem) setEditingSide('back');
+    } else {
+      setBackItem(null);
+      if (frontItem) setEditingSide('front');
+    }
+    setSelectedBoxUid(null);
+    setErrorMsg(null);
+  };
+
+  const handleClearAllUploads = () => {
+    if (pdfPreviewUrl) URL.revokeObjectURL(pdfPreviewUrl);
+    setPdfFile(null);
+    setPdfPreviewUrl(null);
+    setFrontItem(null);
+    setBackItem(null);
+    setA4Boxes([]);
+    setSelectedBoxUid(null);
+    setTotalPages(1);
+    setErrorMsg(null);
+  };
+
+  // Load uploaded or camera-captured image (NO false 180° auto-flip!)
   const processAndLoadFile = async (
     file: File,
     label: string,
@@ -306,9 +442,11 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
     setErrorMsg(null);
 
     if (file.type === 'application/pdf') {
+      if (pdfPreviewUrl) URL.revokeObjectURL(pdfPreviewUrl);
       setJobType('standard_doc');
       setFrontItem(null);
       setBackItem(null);
+      setA4Boxes([]);
       setPdfFile(file);
       setPdfPreviewUrl(URL.createObjectURL(file));
       return;
@@ -327,24 +465,10 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
       // 1. Auto-detect 4 corners of document
       const detectedCorners = detectDocumentCorners(img);
       const docMode: DocumentMode = slotType === 'standard' ? 'a4_doc' : 'aadhaar';
-      const baseSettings = getDefaultSettingsForMode(docMode);
 
-      // 2. Quick warp to detect sideways / upside-down rotation
-      const firstPass = processDocumentImage(img, detectedCorners, baseSettings);
-      const checkCanvas = document.createElement('canvas');
-      checkCanvas.width = firstPass.width;
-      checkCanvas.height = firstPass.height;
-      const warpedImg = await loadImg(firstPass.dataUrl);
-      checkCanvas.getContext('2d')!.drawImage(warpedImg, 0, 0);
-
-      const { suggestedRotation } = detectAutoOrientation(checkCanvas);
-
-      // 3. Final Auto-Enhanced pass (Auto Crop + Auto Contrast + Shadow Removal)
-      const finalSettings: EnhancementSettings = {
-        ...baseSettings,
-        rotation: suggestedRotation,
-      };
-      const finalResult = processDocumentImage(img, detectedCorners, finalSettings);
+      // 2. Keep natural 0° orientation (never auto-flip 180° because QR codes at bottom fool orientation heuristics)
+      const safeSettings = getSafePrintSettings(docMode);
+      const finalResult = processDocumentImage(img, detectedCorners, safeSettings);
 
       const newSlot: EditableImageSlot = {
         id: `${slotType}_${Date.now()}`,
@@ -352,12 +476,13 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
         file,
         originalDataUrl: dataUrl,
         corners: detectedCorners,
-        settings: finalSettings,
+        settings: safeSettings,
         correctedDataUrl: finalResult.dataUrl,
         correctedWidth: finalResult.width,
         correctedHeight: finalResult.height,
       };
 
+      if (pdfPreviewUrl) URL.revokeObjectURL(pdfPreviewUrl);
       setPdfFile(null);
       setPdfPreviewUrl(null);
       setTotalPages(1);
@@ -366,16 +491,17 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
       if (slotType === 'back') {
         setBackItem(newSlot);
         setEditingSide('back');
+        setSelectedBoxUid('back');
       } else {
         setFrontItem(newSlot);
         setEditingSide('front');
+        setSelectedBoxUid('front');
       }
     } finally {
       setIsProcessingImg(false);
     }
   };
 
-  // Multi-file upload for Aadhaar Front + Back in 1 click
   const handleMultiIdSelect = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     const arr = Array.from(files).filter((f) => f.type.startsWith('image/'));
@@ -383,7 +509,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
     if (arr[1]) await processAndLoadFile(arr[1], 'Back Side', 'back');
   };
 
-  // Interactive 4-Corner Manual Crop Pointer Handlers (Touch + Mouse)
+  // Interactive 4-Corner Manual Crop Pointer Handlers
   const handleCornerPointerMove = (e: React.PointerEvent) => {
     if (!draggingCorner || !cornerBoxRef.current || !activeEditItem) return;
     const rect = cornerBoxRef.current.getBoundingClientRect();
@@ -410,7 +536,119 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
     setDraggingCorner(null);
   };
 
-  // 1-Click Auto Contrast & Auto Crop Preset
+  // Interactive A4 Preview Drag & Resize Handlers ("Page me ghich kar size fit")
+  const handleA4PointerMove = (e: React.PointerEvent) => {
+    if (!draggingA4 || !a4PreviewRef.current) return;
+    const rect = a4PreviewRef.current.getBoundingClientRect();
+    const dxMm = ((e.clientX - draggingA4.startX) / rect.width) * A4_W_MM;
+    const dyMm = ((e.clientY - draggingA4.startY) / rect.height) * A4_H_MM;
+
+    setA4Boxes((prev) =>
+      prev.map((box) => {
+        if (box.uid !== draggingA4.uid) return box;
+
+        if (draggingA4.mode === 'move') {
+          const nx = Math.min(A4_W_MM - box.widthMm, Math.max(0, draggingA4.origXMm + dxMm));
+          const ny = Math.min(A4_H_MM - box.heightMm, Math.max(0, draggingA4.origYMm + dyMm));
+          return {
+            ...box,
+            xMm: Math.round(nx * 10) / 10,
+            yMm: Math.round(ny * 10) / 10,
+          };
+        } else {
+          // Resize by dragging bottom-right corner
+          let newW = Math.min(A4_W_MM - box.xMm, Math.max(25, draggingA4.origWMm + dxMm));
+          let newH: number;
+
+          if (freeStretch) {
+            newH = Math.min(A4_H_MM - box.yMm, Math.max(20, draggingA4.origHMm + dyMm));
+          } else {
+            newH = newW / box.aspectRatio;
+            if (box.yMm + newH > A4_H_MM) {
+              newH = A4_H_MM - box.yMm;
+              newW = newH * box.aspectRatio;
+            }
+          }
+
+          return {
+            ...box,
+            widthMm: Math.round(newW * 10) / 10,
+            heightMm: Math.round(newH * 10) / 10,
+          };
+        }
+      })
+    );
+  };
+
+  // Quick A4 Preview Fit / Center / Scale Helpers
+  const fitSelectedFullA4 = () => {
+    const targetUid = selectedBoxUid || a4Boxes[0]?.uid;
+    if (!targetUid) return;
+    setA4Boxes((prev) =>
+      prev.map((box) => {
+        if (box.uid !== targetUid) return box;
+        const margin = 8;
+        const maxW = A4_W_MM - margin * 2;
+        const maxH = A4_H_MM - margin * 2;
+        let w = maxW;
+        let h = w / box.aspectRatio;
+        if (h > maxH) {
+          h = maxH;
+          w = h * box.aspectRatio;
+        }
+        return {
+          ...box,
+          xMm: Math.round(((A4_W_MM - w) / 2) * 10) / 10,
+          yMm: Math.round(((A4_H_MM - h) / 2) * 10) / 10,
+          widthMm: Math.round(w * 10) / 10,
+          heightMm: Math.round(h * 10) / 10,
+        };
+      })
+    );
+  };
+
+  const centerSelectedOnA4 = () => {
+    const targetUid = selectedBoxUid || a4Boxes[0]?.uid;
+    if (!targetUid) return;
+    setA4Boxes((prev) =>
+      prev.map((box) =>
+        box.uid !== targetUid
+          ? box
+          : {
+              ...box,
+              xMm: Math.round(((A4_W_MM - box.widthMm) / 2) * 10) / 10,
+              yMm: Math.round(((A4_H_MM - box.heightMm) / 2) * 10) / 10,
+            }
+      )
+    );
+  };
+
+  const scaleSelectedOnA4 = (deltaMm: number) => {
+    const targetUid = selectedBoxUid || a4Boxes[0]?.uid;
+    if (!targetUid) return;
+    setA4Boxes((prev) =>
+      prev.map((box) => {
+        if (box.uid !== targetUid) return box;
+        let newW = Math.min(A4_W_MM - 4, Math.max(30, box.widthMm + deltaMm));
+        let newH = newW / box.aspectRatio;
+        if (newH > A4_H_MM - 4) {
+          newH = A4_H_MM - 4;
+          newW = newH * box.aspectRatio;
+        }
+        const nx = Math.min(A4_W_MM - newW, Math.max(0, box.xMm - (newW - box.widthMm) / 2));
+        const ny = Math.min(A4_H_MM - newH, Math.max(0, box.yMm - (newH - box.heightMm) / 2));
+        return {
+          ...box,
+          xMm: Math.round(nx * 10) / 10,
+          yMm: Math.round(ny * 10) / 10,
+          widthMm: Math.round(newW * 10) / 10,
+          heightMm: Math.round(newH * 10) / 10,
+        };
+      })
+    );
+  };
+
+  // 1-Click Auto Crop + Balanced Auto Contrast
   const handleOneClickAutoFix = async () => {
     if (!activeEditItem) return;
     const side = editingSide === 'back' && jobType === 'id_front_back' ? 'back' : 'front';
@@ -418,21 +656,20 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
     const autoCorners = detectDocumentCorners(img);
     const autoSettings: EnhancementSettings = {
       ...activeEditItem.settings,
-      shadowRemoval: jobType === 'id_front_back' ? 50 : 75,
-      brightness: 10,
-      contrast: 24,
-      sharpness: 45,
-      cleanWhiteBg: jobType === 'standard_doc',
+      shadowRemoval: 45,
+      brightness: 6,
+      contrast: 18,
+      sharpness: 40,
+      cleanWhiteBg: false,
     };
     reprocessSlot(side, activeEditItem, autoCorners, autoSettings, true);
   };
 
-  // Reset to Full Uncropped Frame
   const handleResetFullFrame = () => {
     if (!activeEditItem) return;
     const side = editingSide === 'back' && jobType === 'id_front_back' ? 'back' : 'front';
     const fullCorners = getDefaultCorners();
-    const resetSettings = getDefaultSettingsForMode(jobType === 'id_front_back' ? 'aadhaar' : 'a4_doc');
+    const resetSettings = getSafePrintSettings(jobType === 'id_front_back' ? 'aadhaar' : 'a4_doc');
     reprocessSlot(side, activeEditItem, fullCorners, resetSettings, true);
   };
 
@@ -488,13 +725,13 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
     );
   };
 
-  // Submit Print-Ready Final A4 Order
+  // Submit Print-Ready Final A4 Order using exact dragged/resized box layout
   const handleCreateOrder = async () => {
     if (!customerName.trim()) {
       setErrorMsg('Kripya apna naam likhein.');
       return;
     }
-    if (!pdfFile && !autoA4PreviewUrl) {
+    if (!pdfFile && a4Boxes.length === 0) {
       setErrorMsg('Kripya koi document upload karein ya camera se photo khinchein.');
       return;
     }
@@ -515,7 +752,15 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
         uploadBlob = pdfFile;
         uploadFileName = pdfFile.name;
       } else {
-        const res = await fetch(autoA4PreviewUrl!);
+        // Render final A4 JPEG matching exact dragged/resized preview positions!
+        const finalA4Url = await renderFinalA4JpegFromBoxes(
+          a4Boxes,
+          frontItem,
+          jobType === 'id_front_back' ? backItem : null,
+          showBorder,
+          colorMode === 'bw'
+        );
+        const res = await fetch(finalA4Url);
         uploadBlob = await res.blob();
         uploadFileName =
           jobType === 'id_front_back'
@@ -643,7 +888,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
             {shop.shop_name} — Upload &amp; Print
           </h2>
           <p className="text-xs text-slate-500">
-            Document upload karein, Auto/Manual Crop &amp; Brightness sahi karein, live A4 preview dekh kar print bhejein.
+            Document upload karein, crop/brightness sahi karein, A4 page mein ghich kar size fit karein aur print bhejein.
           </p>
         </div>
         <span className="text-xs font-black px-3.5 py-2 rounded-xl bg-slate-100 text-slate-800 border border-slate-200">
@@ -653,7 +898,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
 
       {!activeOrder ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* LEFT COLUMN: Upload + Inline Auto/Manual Crop & Brightness Studio + Print Options */}
+          {/* LEFT COLUMN: Upload + Crop & Brightness Studio + Print Options */}
           <div className="lg:col-span-7 space-y-5">
             {/* Customer Name & Mobile */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -706,15 +951,14 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                     📄 Normal PDF / Photo
                   </p>
                   <p className="text-[11px] text-slate-600">
-                    Marksheet, Form, Photo — Auto Crop &amp; Fit A4
+                    Marksheet, Certificate, Form on A4
                   </p>
                 </button>
                 <button
                   type="button"
                   onClick={() => {
                     setJobType('id_front_back');
-                    setPdfFile(null);
-                    setPdfPreviewUrl(null);
+                    handleDeletePdf();
                     setTotalPages(1);
                   }}
                   className={`p-3 rounded-xl border-2 text-left transition-all ${
@@ -727,13 +971,13 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                     🪪 Aadhaar / ID (Front + Back)
                   </p>
                   <p className="text-[11px] text-slate-600">
-                    Dono side crop &amp; bright karke 1 A4 page par
+                    Dono side 1 A4 page par fit karein
                   </p>
                 </button>
               </div>
             </div>
 
-            {/* 2. Upload & Camera Box */}
+            {/* 2. Upload & Camera Box WITH DELETE BUTTONS */}
             {jobType === 'standard_doc' ? (
               <div className="p-4 rounded-2xl border-2 border-dashed border-purple-300 bg-purple-50/40 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -777,15 +1021,43 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                     </label>
                   </div>
                 </div>
+
                 {isProcessingImg && (
                   <p className="text-xs font-bold text-purple-700 animate-pulse">
-                    Auto-cropping edges, removing shadow &amp; fixing contrast...
+                    Detecting corners &amp; preparing clean A4 preview...
                   </p>
                 )}
+
+                {/* Uploaded Image Chip with DELETE button */}
+                {frontItem && (
+                  <div className="flex items-center justify-between gap-2 bg-white px-3 py-2 rounded-xl border border-slate-200 text-xs">
+                    <span className="font-bold text-emerald-700 truncate">
+                      ✓ Image: {frontItem.file.name}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteSlot('front')}
+                      className="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-lg font-bold shrink-0"
+                    >
+                      🗑 Delete
+                    </button>
+                  </div>
+                )}
+
+                {/* Uploaded PDF Chip with DELETE button */}
                 {pdfFile && (
-                  <p className="text-xs font-bold text-emerald-700 bg-white px-3 py-2 rounded-xl border border-slate-200">
-                    ✓ PDF Ready: {pdfFile.name}
-                  </p>
+                  <div className="flex items-center justify-between gap-2 bg-white px-3 py-2 rounded-xl border border-slate-200 text-xs">
+                    <span className="font-bold text-emerald-700 truncate">
+                      ✓ PDF: {pdfFile.name}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleDeletePdf}
+                      className="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-lg font-bold shrink-0"
+                    >
+                      🗑 Delete PDF
+                    </button>
+                  </div>
                 )}
               </div>
             ) : (
@@ -794,19 +1066,30 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                   <span className="text-xs font-black text-slate-800">
                     2. Upload Aadhaar / ID Front &amp; Back (1 A4 Sheet)
                   </span>
-                  <label className="cursor-pointer px-3.5 py-1.5 bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold rounded-xl">
-                    ⚡ Select Both Photos Together
-                    <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      multiple
-                      className="hidden"
-                      onChange={(e) => {
-                        handleMultiIdSelect(e.target.files);
-                        e.target.value = '';
-                      }}
-                    />
-                  </label>
+                  <div className="flex items-center gap-2">
+                    <label className="cursor-pointer px-3.5 py-1.5 bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold rounded-xl">
+                      ⚡ Select Both Photos
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        multiple
+                        className="hidden"
+                        onChange={(e) => {
+                          handleMultiIdSelect(e.target.files);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    {(frontItem || backItem) && (
+                      <button
+                        type="button"
+                        onClick={handleClearAllUploads}
+                        className="px-3 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-xl text-xs font-bold"
+                      >
+                        🗑 Clear All
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -819,16 +1102,25 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-black text-slate-900">FRONT SIDE *</span>
                       {frontItem && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingSide('front');
-                            setShowEditorPanel(true);
-                          }}
-                          className="text-[11px] font-bold text-purple-600 hover:underline"
-                        >
-                          ✂ Crop / Edit
-                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingSide('front');
+                              setShowEditorPanel(true);
+                            }}
+                            className="text-[11px] font-bold text-purple-600 hover:underline"
+                          >
+                            ✂ Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSlot('front')}
+                            className="text-[11px] font-bold text-red-600 hover:underline"
+                          >
+                            🗑 Delete
+                          </button>
+                        </div>
                       )}
                     </div>
                     <div className="flex gap-2">
@@ -869,16 +1161,25 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-black text-slate-900">BACK SIDE *</span>
                       {backItem && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingSide('back');
-                            setShowEditorPanel(true);
-                          }}
-                          className="text-[11px] font-bold text-purple-600 hover:underline"
-                        >
-                          ✂ Crop / Edit
-                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingSide('back');
+                              setShowEditorPanel(true);
+                            }}
+                            className="text-[11px] font-bold text-purple-600 hover:underline"
+                          >
+                            ✂ Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSlot('back')}
+                            className="text-[11px] font-bold text-red-600 hover:underline"
+                          >
+                            🗑 Delete
+                          </button>
+                        </div>
                       )}
                     </div>
                     <div className="flex gap-2">
@@ -913,7 +1214,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
 
                 {isProcessingImg && (
                   <p className="text-xs font-bold text-purple-700 animate-pulse">
-                    Auto-detecting ID corners &amp; enhancing clarity...
+                    Auto-detecting ID corners...
                   </p>
                 )}
 
@@ -1003,7 +1304,6 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
 
                 {showEditorPanel && (
                   <div className="space-y-4">
-                    {/* Quick 1-Click Auto Crop / Auto Contrast / Rotate Bar */}
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
@@ -1089,7 +1389,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                     {/* Interactive Manual 4-Corner Crop Canvas */}
                     <div className="bg-slate-200/70 rounded-xl p-3 flex flex-col items-center">
                       <p className="text-[11px] font-bold text-slate-600 mb-2">
-                        Manual Crop: 4 purple dots pakad kar document ke kono par fit karein (Live A4 update hoga)
+                        Manual Crop: 4 purple dots pakad kar document ke kono par fit karein
                       </p>
                       <div
                         ref={cornerBoxRef}
@@ -1270,22 +1570,11 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                         <label className="inline-flex items-center gap-1.5 cursor-pointer">
                           <input
                             type="checkbox"
-                            checked={activeEditItem.settings.preserveAspectRatio}
-                            onChange={(e) =>
-                              reprocessSlot(
-                                activeSideKey,
-                                activeEditItem,
-                                activeEditItem.corners,
-                                {
-                                  ...activeEditItem.settings,
-                                  preserveAspectRatio: e.target.checked,
-                                },
-                                true
-                              )
-                            }
+                            checked={showBorder}
+                            onChange={(e) => setShowBorder(e.target.checked)}
                             className="accent-purple-600"
                           />
-                          Lock Exact Card/A4 Size
+                          Show Cutting Border
                         </label>
                       </div>
                     </div>
@@ -1388,46 +1677,173 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
             </div>
           </div>
 
-          {/* RIGHT COLUMN: LIVE FINAL A4 PRINT PREVIEW + CHARGE SUMMARY */}
+          {/* RIGHT COLUMN: INTERACTIVE DRAG & RESIZE A4 PREVIEW + CHARGE SUMMARY */}
           <div className="lg:col-span-5 space-y-4 lg:sticky lg:top-20">
             <div className="bg-slate-100 border border-slate-200 rounded-2xl p-4 flex flex-col items-center">
-              <div className="w-full flex items-center justify-between mb-2">
+              <div className="w-full flex items-center justify-between gap-2 mb-2">
                 <span className="text-xs font-black text-slate-800 uppercase">
-                  Live Final A4 Print Preview
+                  Live Interactive A4 Preview
                 </span>
-                {autoA4PreviewUrl && (
-                  <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
-                    Exact A4 Ready (210×297mm)
-                  </span>
+                {(a4Boxes.length > 0 || pdfFile) && (
+                  <button
+                    type="button"
+                    onClick={handleClearAllUploads}
+                    className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-red-50 text-red-700 border border-red-200 hover:bg-red-100"
+                  >
+                    🗑 Delete File
+                  </button>
                 )}
               </div>
 
-              {autoA4PreviewUrl ? (
-                <div className="w-full max-w-[290px] aspect-[210/297] bg-white shadow-xl border border-slate-300 overflow-hidden rounded">
-                  <img
-                    src={autoA4PreviewUrl}
-                    alt="Final A4 Print Preview"
-                    className="w-full h-full object-contain block"
-                  />
-                </div>
+              {a4Boxes.length > 0 ? (
+                <>
+                  {/* Quick Resize & Fit Toolbar */}
+                  <div className="w-full flex flex-wrap items-center justify-center gap-1.5 mb-2.5 text-[11px] font-bold">
+                    <button
+                      type="button"
+                      onClick={fitSelectedFullA4}
+                      className="px-2.5 py-1 bg-white border border-slate-300 hover:border-purple-500 rounded-lg"
+                    >
+                      ⤢ Fit Full A4
+                    </button>
+                    <button
+                      type="button"
+                      onClick={centerSelectedOnA4}
+                      className="px-2.5 py-1 bg-white border border-slate-300 hover:border-purple-500 rounded-lg"
+                    >
+                      ⊞ Center
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => scaleSelectedOnA4(12)}
+                      className="px-2.5 py-1 bg-white border border-slate-300 hover:border-purple-500 rounded-lg"
+                    >
+                      + Bada
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => scaleSelectedOnA4(-12)}
+                      className="px-2.5 py-1 bg-white border border-slate-300 hover:border-purple-500 rounded-lg"
+                    >
+                      − Chhota
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setA4Boxes(buildDefaultA4Boxes(jobType, idArrangement, frontItem, backItem))
+                      }
+                      className="px-2.5 py-1 bg-white border border-slate-300 hover:border-purple-500 rounded-lg"
+                    >
+                      ↺ Reset
+                    </button>
+                  </div>
+
+                  {/* Interactive Drag & Corner-Resize A4 Sheet */}
+                  <div
+                    ref={a4PreviewRef}
+                    onPointerMove={handleA4PointerMove}
+                    onPointerUp={() => setDraggingA4(null)}
+                    onPointerLeave={() => setDraggingA4(null)}
+                    className="relative w-full max-w-[310px] aspect-[210/297] bg-white shadow-xl border border-slate-300 overflow-hidden rounded select-none touch-none"
+                  >
+                    {a4Boxes.map((box) => {
+                      const slot = box.uid === 'front' ? frontItem : backItem;
+                      if (!slot) return null;
+                      const isSelected = selectedBoxUid === box.uid || a4Boxes.length === 1;
+
+                      return (
+                        <div
+                          key={box.uid}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            setSelectedBoxUid(box.uid);
+                            setDraggingA4({
+                              uid: box.uid,
+                              mode: 'move',
+                              startX: e.clientX,
+                              startY: e.clientY,
+                              origXMm: box.xMm,
+                              origYMm: box.yMm,
+                              origWMm: box.widthMm,
+                              origHMm: box.heightMm,
+                            });
+                          }}
+                          style={{
+                            left: `${(box.xMm / A4_W_MM) * 100}%`,
+                            top: `${(box.yMm / A4_H_MM) * 100}%`,
+                            width: `${(box.widthMm / A4_W_MM) * 100}%`,
+                            height: `${(box.heightMm / A4_H_MM) * 100}%`,
+                          }}
+                          className={`absolute cursor-move group ${
+                            showBorder ? 'border border-slate-400' : ''
+                          } ${
+                            isSelected
+                              ? 'ring-2 ring-purple-600'
+                              : 'hover:ring-1 hover:ring-purple-400'
+                          }`}
+                        >
+                          <img
+                            src={slot.correctedDataUrl}
+                            alt={box.label}
+                            draggable={false}
+                            className={`w-full h-full object-fill block ${
+                              colorMode === 'bw' ? 'grayscale' : ''
+                            }`}
+                          />
+
+                          {/* Bottom-Right Drag-to-Resize Handle */}
+                          <div
+                            onPointerDown={(e) => {
+                              e.stopPropagation();
+                              setSelectedBoxUid(box.uid);
+                              setDraggingA4({
+                                uid: box.uid,
+                                mode: 'resize',
+                                startX: e.clientX,
+                                startY: e.clientY,
+                                origXMm: box.xMm,
+                                origYMm: box.yMm,
+                                origWMm: box.widthMm,
+                                origHMm: box.heightMm,
+                              });
+                            }}
+                            className="absolute -right-2.5 -bottom-2.5 w-6 h-6 bg-purple-600 text-white border-2 border-white rounded-full shadow-md flex items-center justify-center text-[10px] font-black cursor-nwse-resize"
+                            title="Ghich kar size bada/chhota karein"
+                          >
+                            ⤢
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="w-full flex flex-wrap items-center justify-between gap-2 mt-2.5 text-[11px] text-slate-600">
+                    <span className="font-semibold">
+                      Photo ko pakad kar hilayein • Purple <b>⤢</b> se ghich kar size fit karein
+                    </span>
+                    <label className="inline-flex items-center gap-1 font-bold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={freeStretch}
+                        onChange={(e) => setFreeStretch(e.target.checked)}
+                        className="accent-purple-600"
+                      />
+                      Free Stretch
+                    </label>
+                  </div>
+                </>
               ) : pdfPreviewUrl ? (
                 <div className="w-full h-[320px] bg-white rounded-xl border border-slate-300 overflow-hidden">
                   <iframe src={pdfPreviewUrl} title="PDF Preview" className="w-full h-full border-0" />
                 </div>
               ) : (
-                <div className="w-full max-w-[250px] aspect-[210/297] bg-white border-2 border-dashed border-slate-300 rounded-lg flex flex-col items-center justify-center p-4 text-center text-xs text-slate-400">
+                <div className="w-full max-w-[260px] aspect-[210/297] bg-white border-2 border-dashed border-slate-300 rounded-lg flex flex-col items-center justify-center p-4 text-center text-xs text-slate-400">
                   <span className="text-3xl mb-2">📄</span>
                   <p className="font-bold text-slate-500">A4 Sheet Live Preview</p>
                   <p className="mt-1">
-                    Photo ya Aadhaar upload karte hi Auto-Crop &amp; Brightness ke baad yahan final A4 sheet dikhegi.
+                    Photo ya Aadhaar upload karein, phir yahin par ghich kar A4 page mein fit karein.
                   </p>
                 </div>
-              )}
-
-              {autoA4PreviewUrl && (
-                <p className="text-[11px] font-semibold text-slate-500 mt-2 text-center">
-                  Jaisa upar A4 sheet mein dikh raha hai, bilkul waisa hi dukaan par print niklega.
-                </p>
               )}
             </div>
 
@@ -1557,11 +1973,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
           <button
             onClick={() => {
               setActiveOrder(null);
-              setFrontItem(null);
-              setBackItem(null);
-              setPdfFile(null);
-              setPdfPreviewUrl(null);
-              setAutoA4PreviewUrl(null);
+              handleClearAllUploads();
               setUtrInput('');
             }}
             className="w-full py-2.5 text-xs font-bold text-slate-600 bg-white border border-slate-300 rounded-xl hover:bg-slate-100"
