@@ -45,6 +45,14 @@ function DhamakaPrintContent() {
     loadShopAndOrders();
   }, [loadShopAndOrders]);
 
+  useEffect(() => {
+    if (tab !== 'dashboard' || !shop?.shop_code) return;
+    const timer = setInterval(() => {
+      loadShopAndOrders(shop.shop_code);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [tab, shop?.shop_code, loadShopAndOrders]);
+
   // Customer landed directly via Shop Counter QR Scan -> clean customer-only view
   const isDirectCustomerQrScan = Boolean(urlShopCode);
 

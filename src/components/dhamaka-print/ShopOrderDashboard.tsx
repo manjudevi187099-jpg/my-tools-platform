@@ -122,7 +122,12 @@ export default function ShopOrderDashboard({ shop, orders, onRefresh }: Props) {
           'Payment Verified! Manual approval ON hai — print shuru karne ke liye "Approve & Print" dabayein.'
         );
       } else {
-        setAlertMsg('Order rejected.');
+        setAlertMsg('Order rejected & document auto-deleted.');
+        fetch('/api/dhamaka-print/agent/jobs', {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ orderId: order.id, shopId: shop.id }),
+        }).catch(() => {});
       }
     } catch (err: any) {
       setErrorMsg(err?.message || 'Network error');
