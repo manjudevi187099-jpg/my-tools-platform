@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../../lib/supabase';
 import {
   getAllowedMethodsForShop,
@@ -8,6 +8,20 @@ import {
   PrintOrder,
   PrintShop,
 } from '../../types/dhamakaPrint';
+import {
+  DocumentMode,
+  EnhancementSettings,
+  FourCorners,
+  Point,
+} from '../../types/documentScanner';
+import {
+  detectAutoOrientation,
+  detectDocumentCorners,
+  getDefaultCorners,
+  getDefaultSettingsForMode,
+  loadOpenCV,
+  processDocumentImage,
+} from '../../utils/cvProcessor';
 
 interface Props {
   shop: PrintShop;
@@ -15,13 +29,18 @@ interface Props {
 }
 
 type UploadJobType = 'standard_doc' | 'id_front_back';
+type CornerKey = keyof FourCorners;
 
-interface PreviewImageItem {
+interface EditableImageSlot {
   id: string;
   label: string;
   file: File;
-  dataUrl: string;
-  rotation: number; // 0, 90, 180, 270
+  originalDataUrl: string;
+  corners: FourCorners;
+  settings: EnhancementSettings;
+  correctedDataUrl: string;
+  correctedWidth: number;
+  correctedHeight: number;
 }
 
 function loadImg(src: string): Promise<HTMLImageElement> {
@@ -33,21 +52,17 @@ function loadImg(src: string): Promise<HTMLImageElement> {
   });
 }
 
-function drawRotatedImage(
+function drawFittedImage(
   ctx: CanvasRenderingContext2D,
   img: HTMLImageElement,
-  rotation: number,
   boxX: number,
   boxY: number,
   boxW: number,
   boxH: number,
-  border: boolean
+  border: boolean,
+  isBw: boolean
 ) {
-  const isSideways = rotation === 90 || rotation === 270;
-  const imgW = isSideways ? img.naturalHeight : img.naturalWidth;
-  const imgH = isSideways ? img.naturalWidth : img.naturalHeight;
-  const aspect = imgW / Math.max(1, imgH);
-
+  const aspect = img.naturalWidth / Math.max(1, img.naturalHeight);
   let drawW = boxW;
   let drawH = drawW / aspect;
   if (drawH > boxH) {
@@ -55,35 +70,34 @@ function drawRotatedImage(
     drawW = drawH * aspect;
   }
 
-  const centerX = boxX + boxW / 2;
-  const centerY = boxY + boxH / 2;
+  const x = boxX + (boxW - drawW) / 2;
+  const y = boxY + (boxH - drawH) / 2;
 
   ctx.save();
-  ctx.translate(centerX, centerY);
-  ctx.rotate((rotation * Math.PI) / 180);
-  if (isSideways) {
-    ctx.drawImage(img, -drawH / 2, -drawW / 2, drawH, drawW);
-  } else {
-    ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+  if (isBw) {
+    ctx.filter = 'grayscale(100%) contrast(108%)';
   }
+  ctx.drawImage(img, x, y, drawW, drawH);
   ctx.restore();
 
   if (border) {
     ctx.strokeStyle = '#94a3b8';
     ctx.lineWidth = 3;
-    ctx.strokeRect(centerX - drawW / 2, centerY - drawH / 2, drawW, drawH);
+    ctx.strokeRect(x, y, drawW, drawH);
   }
 }
 
 /**
  * Generates an actual print-ready A4 JPEG (210x297mm @ 200 DPI -> 1654x2339px)
- * from either 1 Standard Image or 2 ID/Aadhaar Sides (Front + Back on 1 A4 Sheet).
+ * using the customer's cropped, brightened, contrast-fixed images.
  */
 async function buildA4PrintReadyJpeg(
   mode: UploadJobType,
-  items: PreviewImageItem[],
+  front: EditableImageSlot | null,
+  back: EditableImageSlot | null,
   idArrangement: 'side_by_side' | 'top_bottom',
-  showBorder: boolean
+  showBorder: boolean,
+  isBw: boolean
 ): Promise<string> {
   const W = 1654; // 210mm @ 200 DPI
   const H = 2339; // 297mm @ 200 DPI
@@ -97,11 +111,7 @@ async function buildA4PrintReadyJpeg(
   ctx.fillRect(0, 0, W, H);
 
   if (mode === 'id_front_back') {
-    const front = items[0];
-    const back = items[1];
-
     if (idArrangement === 'side_by_side') {
-      // Standard Cyber Cafe Aadhaar Layout: Top-center side by side (ISO Card size ~88mm wide each)
       const cardW = 690;
       const cardH = 440;
       const gap = 70;
@@ -109,24 +119,14 @@ async function buildA4PrintReadyJpeg(
       const startY = 180;
 
       if (front) {
-        const img1 = await loadImg(front.dataUrl);
-        drawRotatedImage(ctx, img1, front.rotation, startX, startY, cardW, cardH, showBorder);
+        const img1 = await loadImg(front.correctedDataUrl);
+        drawFittedImage(ctx, img1, startX, startY, cardW, cardH, showBorder, isBw);
       }
       if (back) {
-        const img2 = await loadImg(back.dataUrl);
-        drawRotatedImage(
-          ctx,
-          img2,
-          back.rotation,
-          startX + cardW + gap,
-          startY,
-          cardW,
-          cardH,
-          showBorder
-        );
+        const img2 = await loadImg(back.correctedDataUrl);
+        drawFittedImage(ctx, img2, startX + cardW + gap, startY, cardW, cardH, showBorder, isBw);
       }
     } else {
-      // Top-Bottom stacked on 1 A4 page
       const cardW = 860;
       const cardH = 540;
       const gap = 90;
@@ -134,36 +134,17 @@ async function buildA4PrintReadyJpeg(
       const startY = 220;
 
       if (front) {
-        const img1 = await loadImg(front.dataUrl);
-        drawRotatedImage(ctx, img1, front.rotation, startX, startY, cardW, cardH, showBorder);
+        const img1 = await loadImg(front.correctedDataUrl);
+        drawFittedImage(ctx, img1, startX, startY, cardW, cardH, showBorder, isBw);
       }
       if (back) {
-        const img2 = await loadImg(back.dataUrl);
-        drawRotatedImage(
-          ctx,
-          img2,
-          back.rotation,
-          startX,
-          startY + cardH + gap,
-          cardW,
-          cardH,
-          showBorder
-        );
+        const img2 = await loadImg(back.correctedDataUrl);
+        drawFittedImage(ctx, img2, startX, startY + cardH + gap, cardW, cardH, showBorder, isBw);
       }
     }
-  } else if (items[0]) {
-    // Standard single image auto-fitted cleanly on A4 sheet
-    const img = await loadImg(items[0].dataUrl);
-    drawRotatedImage(
-      ctx,
-      img,
-      items[0].rotation,
-      margin,
-      margin,
-      W - margin * 2,
-      H - margin * 2,
-      showBorder
-    );
+  } else if (front) {
+    const img = await loadImg(front.correctedDataUrl);
+    drawFittedImage(ctx, img, margin, margin, W - margin * 2, H - margin * 2, showBorder, isBw);
   }
 
   return canvas.toDataURL('image/jpeg', 0.94);
@@ -172,25 +153,36 @@ async function buildA4PrintReadyJpeg(
 export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
   const allowed = getAllowedMethodsForShop(shop);
 
+  const [cvReady, setCvReady] = useState(false);
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
 
-  // Upload & Auto-A4 Preview State
+  // Upload & Auto-A4 Editor State
   const [jobType, setJobType] = useState<UploadJobType>('standard_doc');
   const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
-  const [frontItem, setFrontItem] = useState<PreviewImageItem | null>(null);
-  const [backItem, setBackItem] = useState<PreviewImageItem | null>(null);
+  const [frontItem, setFrontItem] = useState<EditableImageSlot | null>(null);
+  const [backItem, setBackItem] = useState<EditableImageSlot | null>(null);
+  const [editingSide, setEditingSide] = useState<'front' | 'back'>('front');
+  const [showEditorPanel, setShowEditorPanel] = useState<boolean>(true);
+
+  // Interactive 4-Corner Manual Crop State
+  const [draggingCorner, setDraggingCorner] = useState<CornerKey | null>(null);
+  const cornerBoxRef = useRef<HTMLDivElement | null>(null);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // A4 Layout & Print Settings
   const [idArrangement, setIdArrangement] = useState<'side_by_side' | 'top_bottom'>('side_by_side');
   const [showBorder, setShowBorder] = useState<boolean>(true);
   const [autoA4PreviewUrl, setAutoA4PreviewUrl] = useState<string | null>(null);
+  const [isProcessingImg, setIsProcessingImg] = useState<boolean>(false);
 
-  // Camera Modal State (Works on Desktop + Mobile)
+  // Live Camera Modal State
   const [cameraTarget, setCameraTarget] = useState<'standard' | 'front' | 'back' | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
-  // Print Settings & Payment
+  // Pricing & Payment
   const [totalPages, setTotalPages] = useState<number>(1);
   const [colorMode, setColorMode] = useState<'bw' | 'color'>('bw');
   const [copies, setCopies] = useState<number>(1);
@@ -210,25 +202,86 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
   const rate = colorMode === 'color' ? shop.color_rate_per_page : shop.bw_rate_per_page;
   const totalAmount = +(totalPages * copies * rate).toFixed(2);
 
-  // Rebuild Live Auto A4 Sheet Preview whenever image/rotation/layout changes
-  useEffect(() => {
-    const activeItems: PreviewImageItem[] = [];
-    if (frontItem) activeItems.push(frontItem);
-    if (jobType === 'id_front_back' && backItem) activeItems.push(backItem);
+  const activeEditItem = editingSide === 'back' && jobType === 'id_front_back' ? backItem : frontItem;
 
-    if (activeItems.length === 0) {
+  // Load OpenCV.js in background for high-accuracy auto corner detection
+  useEffect(() => {
+    loadOpenCV().then((ready) => setCvReady(ready));
+  }, []);
+
+  // Re-run CV processing pipeline on a slot (Front or Back)
+  const reprocessSlot = useCallback(
+    (
+      side: 'front' | 'back',
+      slot: EditableImageSlot,
+      newCorners: FourCorners,
+      newSettings: EnhancementSettings,
+      immediate = false
+    ) => {
+      // Immediately update UI controls/corners for zero lag
+      const optimistic: EditableImageSlot = {
+        ...slot,
+        corners: newCorners,
+        settings: newSettings,
+      };
+      if (side === 'back') setBackItem(optimistic);
+      else setFrontItem(optimistic);
+
+      const runProcess = () => {
+        const img = new Image();
+        img.onload = () => {
+          const result = processDocumentImage(img, newCorners, newSettings);
+          const updated: EditableImageSlot = {
+            ...optimistic,
+            correctedDataUrl: result.dataUrl,
+            correctedWidth: result.width,
+            correctedHeight: result.height,
+          };
+          if (side === 'back') setBackItem(updated);
+          else setFrontItem(updated);
+        };
+        img.src = slot.originalDataUrl;
+      };
+
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+      if (immediate) {
+        runProcess();
+      } else {
+        debounceTimerRef.current = setTimeout(runProcess, 90);
+      }
+    },
+    []
+  );
+
+  // Rebuild Live Auto A4 Sheet Preview whenever corrected images or layout changes
+  useEffect(() => {
+    if (!frontItem && !(jobType === 'id_front_back' && backItem)) {
       setAutoA4PreviewUrl(null);
       return;
     }
 
     let cancelled = false;
-    buildA4PrintReadyJpeg(jobType, activeItems, idArrangement, showBorder).then((url) => {
+    buildA4PrintReadyJpeg(
+      jobType,
+      frontItem,
+      jobType === 'id_front_back' ? backItem : null,
+      idArrangement,
+      showBorder,
+      colorMode === 'bw'
+    ).then((url) => {
       if (!cancelled) setAutoA4PreviewUrl(url);
     });
     return () => {
       cancelled = true;
     };
-  }, [jobType, frontItem, backItem, idArrangement, showBorder]);
+  }, [
+    jobType,
+    frontItem?.correctedDataUrl,
+    backItem?.correctedDataUrl,
+    idArrangement,
+    showBorder,
+    colorMode,
+  ]);
 
   // Live poll order status
   useEffect(() => {
@@ -244,8 +297,14 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
     return () => clearInterval(interval);
   }, [activeOrder?.id]);
 
-  // Helper to convert File to PreviewImageItem
-  const loadImageFile = (file: File, label: string, slot: 'standard' | 'front' | 'back') => {
+  // Load uploaded or camera-captured image + Run Auto Crop, Auto Orientation & Auto Contrast
+  const processAndLoadFile = async (
+    file: File,
+    label: string,
+    slotType: 'standard' | 'front' | 'back'
+  ) => {
+    setErrorMsg(null);
+
     if (file.type === 'application/pdf') {
       setJobType('standard_doc');
       setFrontItem(null);
@@ -255,37 +314,129 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      const item: PreviewImageItem = {
-        id: `${slot}_${Date.now()}`,
+    setIsProcessingImg(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as string);
+        reader.readAsDataURL(file);
+      });
+
+      const img = await loadImg(dataUrl);
+
+      // 1. Auto-detect 4 corners of document
+      const detectedCorners = detectDocumentCorners(img);
+      const docMode: DocumentMode = slotType === 'standard' ? 'a4_doc' : 'aadhaar';
+      const baseSettings = getDefaultSettingsForMode(docMode);
+
+      // 2. Quick warp to detect sideways / upside-down rotation
+      const firstPass = processDocumentImage(img, detectedCorners, baseSettings);
+      const checkCanvas = document.createElement('canvas');
+      checkCanvas.width = firstPass.width;
+      checkCanvas.height = firstPass.height;
+      const warpedImg = await loadImg(firstPass.dataUrl);
+      checkCanvas.getContext('2d')!.drawImage(warpedImg, 0, 0);
+
+      const { suggestedRotation } = detectAutoOrientation(checkCanvas);
+
+      // 3. Final Auto-Enhanced pass (Auto Crop + Auto Contrast + Shadow Removal)
+      const finalSettings: EnhancementSettings = {
+        ...baseSettings,
+        rotation: suggestedRotation,
+      };
+      const finalResult = processDocumentImage(img, detectedCorners, finalSettings);
+
+      const newSlot: EditableImageSlot = {
+        id: `${slotType}_${Date.now()}`,
         label,
         file,
-        dataUrl: reader.result as string,
-        rotation: 0,
+        originalDataUrl: dataUrl,
+        corners: detectedCorners,
+        settings: finalSettings,
+        correctedDataUrl: finalResult.dataUrl,
+        correctedWidth: finalResult.width,
+        correctedHeight: finalResult.height,
       };
+
       setPdfFile(null);
       setPdfPreviewUrl(null);
+      setTotalPages(1);
+      setShowEditorPanel(true);
 
-      if (slot === 'back') {
-        setBackItem(item);
+      if (slotType === 'back') {
+        setBackItem(newSlot);
+        setEditingSide('back');
       } else {
-        setFrontItem(item);
+        setFrontItem(newSlot);
+        setEditingSide('front');
       }
-      setTotalPages(1); // Auto A4 sheet is 1 page
-    };
-    reader.readAsDataURL(file);
+    } finally {
+      setIsProcessingImg(false);
+    }
   };
 
-  // Handle Multi-File Select in ID Card Mode (Customer can pick Front & Back together in 1 click!)
-  const handleMultiIdSelect = (files: FileList | null) => {
+  // Multi-file upload for Aadhaar Front + Back in 1 click
+  const handleMultiIdSelect = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     const arr = Array.from(files).filter((f) => f.type.startsWith('image/'));
-    if (arr[0]) loadImageFile(arr[0], 'Front Side', 'front');
-    if (arr[1]) loadImageFile(arr[1], 'Back Side', 'back');
+    if (arr[0]) await processAndLoadFile(arr[0], 'Front Side', 'front');
+    if (arr[1]) await processAndLoadFile(arr[1], 'Back Side', 'back');
   };
 
-  // Live Camera Access (Back Camera default on Mobile)
+  // Interactive 4-Corner Manual Crop Pointer Handlers (Touch + Mouse)
+  const handleCornerPointerMove = (e: React.PointerEvent) => {
+    if (!draggingCorner || !cornerBoxRef.current || !activeEditItem) return;
+    const rect = cornerBoxRef.current.getBoundingClientRect();
+    const nx = Math.min(0.995, Math.max(0.005, (e.clientX - rect.left) / rect.width));
+    const ny = Math.min(0.995, Math.max(0.005, (e.clientY - rect.top) / rect.height));
+
+    const updatedCorners: FourCorners = {
+      ...activeEditItem.corners,
+      [draggingCorner]: { x: nx, y: ny },
+    };
+
+    if (editingSide === 'back' && jobType === 'id_front_back') {
+      setBackItem((prev) => (prev ? { ...prev, corners: updatedCorners } : prev));
+    } else {
+      setFrontItem((prev) => (prev ? { ...prev, corners: updatedCorners } : prev));
+    }
+  };
+
+  const handleCornerPointerUp = () => {
+    if (draggingCorner && activeEditItem) {
+      const side = editingSide === 'back' && jobType === 'id_front_back' ? 'back' : 'front';
+      reprocessSlot(side, activeEditItem, activeEditItem.corners, activeEditItem.settings, true);
+    }
+    setDraggingCorner(null);
+  };
+
+  // 1-Click Auto Contrast & Auto Crop Preset
+  const handleOneClickAutoFix = async () => {
+    if (!activeEditItem) return;
+    const side = editingSide === 'back' && jobType === 'id_front_back' ? 'back' : 'front';
+    const img = await loadImg(activeEditItem.originalDataUrl);
+    const autoCorners = detectDocumentCorners(img);
+    const autoSettings: EnhancementSettings = {
+      ...activeEditItem.settings,
+      shadowRemoval: jobType === 'id_front_back' ? 50 : 75,
+      brightness: 10,
+      contrast: 24,
+      sharpness: 45,
+      cleanWhiteBg: jobType === 'standard_doc',
+    };
+    reprocessSlot(side, activeEditItem, autoCorners, autoSettings, true);
+  };
+
+  // Reset to Full Uncropped Frame
+  const handleResetFullFrame = () => {
+    if (!activeEditItem) return;
+    const side = editingSide === 'back' && jobType === 'id_front_back' ? 'back' : 'front';
+    const fullCorners = getDefaultCorners();
+    const resetSettings = getDefaultSettingsForMode(jobType === 'id_front_back' ? 'aadhaar' : 'a4_doc');
+    reprocessSlot(side, activeEditItem, fullCorners, resetSettings, true);
+  };
+
+  // Live Camera Access
   const openCamera = async (target: 'standard' | 'front' | 'back') => {
     setErrorMsg(null);
     try {
@@ -299,7 +450,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
       }, 120);
     } catch {
       setErrorMsg(
-        'Camera permission block hai ya device par camera nahi mila. Mobile par "Camera Photo" file button use karein.'
+        'Camera access nahi mila. Mobile browser mein camera permission allow karein ya "Phone Cam" button use karein.'
       );
     }
   };
@@ -324,7 +475,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
           const captured = new File([blob], `Camera_${cameraTarget}_${Date.now()}.jpg`, {
             type: 'image/jpeg',
           });
-          loadImageFile(
+          processAndLoadFile(
             captured,
             cameraTarget === 'back' ? 'Back Side' : 'Front Side',
             cameraTarget
@@ -337,6 +488,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
     );
   };
 
+  // Submit Print-Ready Final A4 Order
   const handleCreateOrder = async () => {
     if (!customerName.trim()) {
       setErrorMsg('Kripya apna naam likhein.');
@@ -363,7 +515,6 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
         uploadBlob = pdfFile;
         uploadFileName = pdfFile.name;
       } else {
-        // Upload the exact auto-generated Print-Ready A4 JPEG!
         const res = await fetch(autoA4PreviewUrl!);
         uploadBlob = await res.blob();
         uploadFileName =
@@ -438,6 +589,9 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
     }
   };
 
+  const activeSideKey: 'front' | 'back' =
+    editingSide === 'back' && jobType === 'id_front_back' ? 'back' : 'front';
+
   return (
     <div className="bg-white border border-slate-200 rounded-2xl p-5 md:p-6 shadow-sm space-y-6">
       {/* Live Camera Capture Modal */}
@@ -446,7 +600,12 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
           <div className="bg-white rounded-2xl max-w-xl w-full overflow-hidden shadow-2xl">
             <div className="p-4 bg-slate-900 text-white flex items-center justify-between">
               <h3 className="font-black text-sm">
-                📷 Capture {cameraTarget === 'back' ? 'Back Side' : cameraTarget === 'front' ? 'Front Side' : 'Document'}
+                📷 Capture{' '}
+                {cameraTarget === 'back'
+                  ? 'Back Side'
+                  : cameraTarget === 'front'
+                  ? 'Front Side'
+                  : 'Document'}
               </h3>
               <button onClick={closeCamera} className="text-xs px-3 py-1 bg-slate-700 rounded-lg">
                 Close ✕
@@ -462,7 +621,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                 onClick={capturePhoto}
                 className="px-8 py-3 bg-purple-600 hover:bg-purple-700 text-white font-black rounded-xl shadow-lg text-sm"
               >
-                Click Photo &amp; Auto-Fit on A4
+                Click Photo &amp; Auto-Crop for A4
               </button>
             </div>
           </div>
@@ -472,14 +631,19 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
       {/* Shop Header */}
       <div className="border-b border-slate-100 pb-4 flex flex-wrap justify-between items-center gap-3">
         <div>
-          <span className="text-[11px] font-black uppercase tracking-wider text-purple-600">
-            Shop ID: {shop.shop_code}
-          </span>
+          <div className="flex items-center gap-2 mb-0.5">
+            <span className="text-[11px] font-black uppercase tracking-wider text-purple-600">
+              Shop ID: {shop.shop_code}
+            </span>
+            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+              {cvReady ? 'AI Auto-Crop Active' : 'Smart Auto-Crop Ready'}
+            </span>
+          </div>
           <h2 className="text-xl md:text-2xl font-black text-slate-900">
             {shop.shop_name} — Upload &amp; Print
           </h2>
           <p className="text-xs text-slate-500">
-            Document ya Aadhaar Front-Back upload karein, live A4 preview check karein aur UPI QR ya Cash se pay karein.
+            Document upload karein, Auto/Manual Crop &amp; Brightness sahi karein, live A4 preview dekh kar print bhejein.
           </p>
         </div>
         <span className="text-xs font-black px-3.5 py-2 rounded-xl bg-slate-100 text-slate-800 border border-slate-200">
@@ -489,7 +653,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
 
       {!activeOrder ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* LEFT COLUMN: Customer Details + Upload/Camera + Print & Payment Settings */}
+          {/* LEFT COLUMN: Upload + Inline Auto/Manual Crop & Brightness Studio + Print Options */}
           <div className="lg:col-span-7 space-y-5">
             {/* Customer Name & Mobile */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -519,7 +683,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
               </div>
             </div>
 
-            {/* Document Type Selector: Normal Doc vs Aadhaar/ID Front+Back */}
+            {/* 1. Document Type Selector */}
             <div>
               <label className="block text-xs font-black text-slate-800 mb-2">
                 1. Select Document Type
@@ -530,6 +694,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                   onClick={() => {
                     setJobType('standard_doc');
                     setBackItem(null);
+                    setEditingSide('front');
                   }}
                   className={`p-3 rounded-xl border-2 text-left transition-all ${
                     jobType === 'standard_doc'
@@ -541,7 +706,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                     📄 Normal PDF / Photo
                   </p>
                   <p className="text-[11px] text-slate-600">
-                    Marksheet, Form, Resume, Photo on A4
+                    Marksheet, Form, Photo — Auto Crop &amp; Fit A4
                   </p>
                 </button>
                 <button
@@ -562,13 +727,13 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                     🪪 Aadhaar / ID (Front + Back)
                   </p>
                   <p className="text-[11px] text-slate-600">
-                    Dono side 1 hi A4 page par auto-set honge
+                    Dono side crop &amp; bright karke 1 A4 page par
                   </p>
                 </button>
               </div>
             </div>
 
-            {/* UPLOAD & CAMERA SECTION */}
+            {/* 2. Upload & Camera Box */}
             {jobType === 'standard_doc' ? (
               <div className="p-4 rounded-2xl border-2 border-dashed border-purple-300 bg-purple-50/40 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -584,7 +749,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                         className="hidden"
                         onChange={(e) => {
                           const f = e.target.files?.[0];
-                          if (f) loadImageFile(f, 'Document', 'standard');
+                          if (f) processAndLoadFile(f, 'Document', 'standard');
                           e.target.value = '';
                         }}
                       />
@@ -605,28 +770,17 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                         className="hidden"
                         onChange={(e) => {
                           const f = e.target.files?.[0];
-                          if (f) loadImageFile(f, 'Camera Photo', 'standard');
+                          if (f) processAndLoadFile(f, 'Camera Photo', 'standard');
                           e.target.value = '';
                         }}
                       />
                     </label>
                   </div>
                 </div>
-                {frontItem && (
-                  <div className="flex items-center justify-between bg-white px-3 py-2 rounded-xl border border-slate-200 text-xs">
-                    <span className="font-bold text-emerald-700 truncate">
-                      ✓ {frontItem.file.name} (Auto-fitted on A4)
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setFrontItem({ ...frontItem, rotation: (frontItem.rotation + 90) % 360 })
-                      }
-                      className="px-2.5 py-1 bg-slate-100 rounded-lg font-bold hover:bg-slate-200 shrink-0"
-                    >
-                      ↻ Rotate 90°
-                    </button>
-                  </div>
+                {isProcessingImg && (
+                  <p className="text-xs font-bold text-purple-700 animate-pulse">
+                    Auto-cropping edges, removing shadow &amp; fixing contrast...
+                  </p>
                 )}
                 {pdfFile && (
                   <p className="text-xs font-bold text-emerald-700 bg-white px-3 py-2 rounded-xl border border-slate-200">
@@ -635,11 +789,10 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                 )}
               </div>
             ) : (
-              /* AADHAAR / ID CARD FRONT + BACK (EK SAATH 2 PHOTO UPLOAD OR CAMERA) */
-              <div className="p-4 rounded-2xl border-2 border-dashed border-purple-300 bg-purple-50/40 space-y-4">
+              <div className="p-4 rounded-2xl border-2 border-dashed border-purple-300 bg-purple-50/40 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-black text-slate-800">
-                    2. Upload Aadhaar / ID Card Front &amp; Back (1 A4 Sheet)
+                    2. Upload Aadhaar / ID Front &amp; Back (1 A4 Sheet)
                   </span>
                   <label className="cursor-pointer px-3.5 py-1.5 bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold rounded-xl">
                     ⚡ Select Both Photos Together
@@ -658,21 +811,23 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {/* FRONT SLOT */}
-                  <div className="bg-white p-3 rounded-xl border border-slate-200 space-y-2">
+                  <div
+                    className={`bg-white p-3 rounded-xl border-2 space-y-2 ${
+                      editingSide === 'front' ? 'border-purple-500' : 'border-slate-200'
+                    }`}
+                  >
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-black text-slate-900">FRONT SIDE *</span>
                       {frontItem && (
                         <button
                           type="button"
-                          onClick={() =>
-                            setFrontItem({
-                              ...frontItem,
-                              rotation: (frontItem.rotation + 90) % 360,
-                            })
-                          }
+                          onClick={() => {
+                            setEditingSide('front');
+                            setShowEditorPanel(true);
+                          }}
                           className="text-[11px] font-bold text-purple-600 hover:underline"
                         >
-                          ↻ Rotate
+                          ✂ Crop / Edit
                         </button>
                       )}
                     </div>
@@ -685,7 +840,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                           className="hidden"
                           onChange={(e) => {
                             const f = e.target.files?.[0];
-                            if (f) loadImageFile(f, 'Front Side', 'front');
+                            if (f) processAndLoadFile(f, 'Front Side', 'front');
                             e.target.value = '';
                           }}
                         />
@@ -706,21 +861,23 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                   </div>
 
                   {/* BACK SLOT */}
-                  <div className="bg-white p-3 rounded-xl border border-slate-200 space-y-2">
+                  <div
+                    className={`bg-white p-3 rounded-xl border-2 space-y-2 ${
+                      editingSide === 'back' ? 'border-purple-500' : 'border-slate-200'
+                    }`}
+                  >
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-black text-slate-900">BACK SIDE *</span>
                       {backItem && (
                         <button
                           type="button"
-                          onClick={() =>
-                            setBackItem({
-                              ...backItem,
-                              rotation: (backItem.rotation + 90) % 360,
-                            })
-                          }
+                          onClick={() => {
+                            setEditingSide('back');
+                            setShowEditorPanel(true);
+                          }}
                           className="text-[11px] font-bold text-purple-600 hover:underline"
                         >
-                          ↻ Rotate
+                          ✂ Crop / Edit
                         </button>
                       )}
                     </div>
@@ -733,7 +890,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                           className="hidden"
                           onChange={(e) => {
                             const f = e.target.files?.[0];
-                            if (f) loadImageFile(f, 'Back Side', 'back');
+                            if (f) processAndLoadFile(f, 'Back Side', 'back');
                             e.target.value = '';
                           }}
                         />
@@ -754,8 +911,13 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                   </div>
                 </div>
 
-                {/* Front/Back Layout Toggle */}
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                {isProcessingImg && (
+                  <p className="text-xs font-bold text-purple-700 animate-pulse">
+                    Auto-detecting ID corners &amp; enhancing clarity...
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
                   <div className="flex gap-2">
                     <button
                       type="button"
@@ -790,6 +952,345 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                     Cutting Border
                   </label>
                 </div>
+              </div>
+            )}
+
+            {/* INLINE CUSTOMER AUTO/MANUAL CROP + BRIGHTNESS + AUTO CONTRAST STUDIO */}
+            {activeEditItem && (
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-black text-slate-900 uppercase">
+                      ✂ Crop, Brightness &amp; Auto Contrast Studio
+                    </span>
+                    {jobType === 'id_front_back' && (
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setEditingSide('front')}
+                          disabled={!frontItem}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                            editingSide === 'front'
+                              ? 'bg-purple-600 text-white'
+                              : 'bg-white border border-slate-300 text-slate-700'
+                          }`}
+                        >
+                          Front
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingSide('back')}
+                          disabled={!backItem}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold disabled:opacity-40 ${
+                            editingSide === 'back'
+                              ? 'bg-purple-600 text-white'
+                              : 'bg-white border border-slate-300 text-slate-700'
+                          }`}
+                        >
+                          Back
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowEditorPanel((v) => !v)}
+                    className="text-xs font-bold text-purple-700 hover:underline"
+                  >
+                    {showEditorPanel ? 'Hide Editor ▲' : 'Open Crop & Brightness ▼'}
+                  </button>
+                </div>
+
+                {showEditorPanel && (
+                  <div className="space-y-4">
+                    {/* Quick 1-Click Auto Crop / Auto Contrast / Rotate Bar */}
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={handleOneClickAutoFix}
+                        className="px-3 py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-black shadow-sm"
+                      >
+                        ✨ Auto Crop + Auto Contrast
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const img = await loadImg(activeEditItem.originalDataUrl);
+                          const c = detectDocumentCorners(img);
+                          reprocessSlot(activeSideKey, activeEditItem, c, activeEditItem.settings, true);
+                        }}
+                        className="px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 rounded-xl text-xs font-bold"
+                      >
+                        🎯 Re-Detect Corners
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleResetFullFrame}
+                        className="px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 rounded-xl text-xs font-bold"
+                      >
+                        ⬜ Full Image / Reset
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          reprocessSlot(
+                            activeSideKey,
+                            activeEditItem,
+                            activeEditItem.corners,
+                            {
+                              ...activeEditItem.settings,
+                              rotation: (activeEditItem.settings.rotation + 270) % 360,
+                            },
+                            true
+                          )
+                        }
+                        className="px-2.5 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 rounded-xl text-xs font-bold"
+                      >
+                        ↺ 90°
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          reprocessSlot(
+                            activeSideKey,
+                            activeEditItem,
+                            activeEditItem.corners,
+                            {
+                              ...activeEditItem.settings,
+                              rotation: (activeEditItem.settings.rotation + 90) % 360,
+                            },
+                            true
+                          )
+                        }
+                        className="px-2.5 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 rounded-xl text-xs font-bold"
+                      >
+                        ↻ 90°
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          reprocessSlot(
+                            activeSideKey,
+                            activeEditItem,
+                            activeEditItem.corners,
+                            {
+                              ...activeEditItem.settings,
+                              rotation: (activeEditItem.settings.rotation + 180) % 360,
+                            },
+                            true
+                          )
+                        }
+                        className="px-2.5 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 rounded-xl text-xs font-bold"
+                      >
+                        ⇅ 180°
+                      </button>
+                    </div>
+
+                    {/* Interactive Manual 4-Corner Crop Canvas */}
+                    <div className="bg-slate-200/70 rounded-xl p-3 flex flex-col items-center">
+                      <p className="text-[11px] font-bold text-slate-600 mb-2">
+                        Manual Crop: 4 purple dots pakad kar document ke kono par fit karein (Live A4 update hoga)
+                      </p>
+                      <div
+                        ref={cornerBoxRef}
+                        onPointerMove={handleCornerPointerMove}
+                        onPointerUp={handleCornerPointerUp}
+                        onPointerLeave={handleCornerPointerUp}
+                        className="relative inline-block select-none touch-none shadow-md bg-white rounded"
+                      >
+                        <img
+                          src={activeEditItem.originalDataUrl}
+                          alt="Manual Crop Area"
+                          draggable={false}
+                          className="max-h-[280px] w-auto block rounded"
+                        />
+                        <svg
+                          viewBox="0 0 100 100"
+                          preserveAspectRatio="none"
+                          className="absolute inset-0 w-full h-full pointer-events-none"
+                        >
+                          <polygon
+                            points={`${activeEditItem.corners.topLeft.x * 100},${activeEditItem.corners.topLeft.y * 100} ${
+                              activeEditItem.corners.topRight.x * 100
+                            },${activeEditItem.corners.topRight.y * 100} ${
+                              activeEditItem.corners.bottomRight.x * 100
+                            },${activeEditItem.corners.bottomRight.y * 100} ${
+                              activeEditItem.corners.bottomLeft.x * 100
+                            },${activeEditItem.corners.bottomLeft.y * 100}`}
+                            fill="rgba(124, 58, 237, 0.16)"
+                            stroke="#7c3aed"
+                            strokeWidth="0.9"
+                          />
+                        </svg>
+
+                        {(
+                          ['topLeft', 'topRight', 'bottomRight', 'bottomLeft'] as CornerKey[]
+                        ).map((key) => {
+                          const pt: Point = activeEditItem.corners[key];
+                          return (
+                            <div
+                              key={key}
+                              onPointerDown={(e) => {
+                                e.stopPropagation();
+                                setDraggingCorner(key);
+                              }}
+                              style={{ left: `${pt.x * 100}%`, top: `${pt.y * 100}%` }}
+                              className="absolute -translate-x-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-purple-600 border-2 border-white shadow-lg cursor-grab active:cursor-grabbing"
+                              title={`Drag ${key}`}
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Brightness, Contrast, Shadow Removal, Sharpness & Fine Tilt Sliders */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 bg-white p-3.5 rounded-xl border border-slate-200">
+                      <div>
+                        <div className="flex justify-between text-[11px] font-bold mb-1">
+                          <span>Brightness</span>
+                          <span>{activeEditItem.settings.brightness}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-40}
+                          max={40}
+                          value={activeEditItem.settings.brightness}
+                          onChange={(e) =>
+                            reprocessSlot(activeSideKey, activeEditItem, activeEditItem.corners, {
+                              ...activeEditItem.settings,
+                              brightness: parseInt(e.target.value, 10),
+                            })
+                          }
+                          className="w-full accent-purple-600"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="flex justify-between text-[11px] font-bold mb-1">
+                          <span>Contrast</span>
+                          <span>{activeEditItem.settings.contrast}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-40}
+                          max={50}
+                          value={activeEditItem.settings.contrast}
+                          onChange={(e) =>
+                            reprocessSlot(activeSideKey, activeEditItem, activeEditItem.corners, {
+                              ...activeEditItem.settings,
+                              contrast: parseInt(e.target.value, 10),
+                            })
+                          }
+                          className="w-full accent-purple-600"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="flex justify-between text-[11px] font-bold mb-1">
+                          <span>Shadow Removal</span>
+                          <span>{activeEditItem.settings.shadowRemoval}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={activeEditItem.settings.shadowRemoval}
+                          onChange={(e) =>
+                            reprocessSlot(activeSideKey, activeEditItem, activeEditItem.corners, {
+                              ...activeEditItem.settings,
+                              shadowRemoval: parseInt(e.target.value, 10),
+                            })
+                          }
+                          className="w-full accent-purple-600"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="flex justify-between text-[11px] font-bold mb-1">
+                          <span>Text / QR Sharpness</span>
+                          <span>{activeEditItem.settings.sharpness}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={activeEditItem.settings.sharpness}
+                          onChange={(e) =>
+                            reprocessSlot(activeSideKey, activeEditItem, activeEditItem.corners, {
+                              ...activeEditItem.settings,
+                              sharpness: parseInt(e.target.value, 10),
+                            })
+                          }
+                          className="w-full accent-purple-600"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="flex justify-between text-[11px] font-bold mb-1">
+                          <span>Fine Tilt / Skew</span>
+                          <span>{activeEditItem.settings.fineAngle}°</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-15}
+                          max={15}
+                          step={0.5}
+                          value={activeEditItem.settings.fineAngle}
+                          onChange={(e) =>
+                            reprocessSlot(activeSideKey, activeEditItem, activeEditItem.corners, {
+                              ...activeEditItem.settings,
+                              fineAngle: parseFloat(e.target.value),
+                            })
+                          }
+                          className="w-full accent-purple-600"
+                        />
+                      </div>
+
+                      <div className="flex flex-col justify-center gap-1.5 text-[11px] font-bold">
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={activeEditItem.settings.cleanWhiteBg}
+                            onChange={(e) =>
+                              reprocessSlot(
+                                activeSideKey,
+                                activeEditItem,
+                                activeEditItem.corners,
+                                {
+                                  ...activeEditItem.settings,
+                                  cleanWhiteBg: e.target.checked,
+                                },
+                                true
+                              )
+                            }
+                            className="accent-purple-600"
+                          />
+                          Clean White Paper BG
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={activeEditItem.settings.preserveAspectRatio}
+                            onChange={(e) =>
+                              reprocessSlot(
+                                activeSideKey,
+                                activeEditItem,
+                                activeEditItem.corners,
+                                {
+                                  ...activeEditItem.settings,
+                                  preserveAspectRatio: e.target.checked,
+                                },
+                                true
+                              )
+                            }
+                            className="accent-purple-600"
+                          />
+                          Lock Exact Card/A4 Size
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -831,7 +1332,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
               </div>
             </div>
 
-            {/* Payment Option Picker */}
+            {/* 3. Payment Option Picker */}
             <div>
               <label className="block text-xs font-black text-slate-800 mb-2">
                 3. Choose Payment Option
@@ -887,47 +1388,46 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
             </div>
           </div>
 
-          {/* RIGHT COLUMN: LIVE AUTO A4 SHEET PREVIEW + CHARGE SUMMARY */}
-          <div className="lg:col-span-5 space-y-4">
-            {/* LIVE AUTO A4 PREVIEW BOX */}
+          {/* RIGHT COLUMN: LIVE FINAL A4 PRINT PREVIEW + CHARGE SUMMARY */}
+          <div className="lg:col-span-5 space-y-4 lg:sticky lg:top-20">
             <div className="bg-slate-100 border border-slate-200 rounded-2xl p-4 flex flex-col items-center">
               <div className="w-full flex items-center justify-between mb-2">
                 <span className="text-xs font-black text-slate-800 uppercase">
-                  Live A4 Print Preview
+                  Live Final A4 Print Preview
                 </span>
                 {autoA4PreviewUrl && (
                   <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
-                    Auto A4 Ready (210×297mm)
+                    Exact A4 Ready (210×297mm)
                   </span>
                 )}
               </div>
 
               {autoA4PreviewUrl ? (
-                <div className="w-full max-w-[260px] aspect-[210/297] bg-white shadow-xl border border-slate-300 overflow-hidden rounded">
+                <div className="w-full max-w-[290px] aspect-[210/297] bg-white shadow-xl border border-slate-300 overflow-hidden rounded">
                   <img
                     src={autoA4PreviewUrl}
-                    alt="Auto A4 Sheet Preview"
-                    className={`w-full h-full object-contain ${
-                      colorMode === 'bw' ? 'grayscale contrast-125' : ''
-                    }`}
+                    alt="Final A4 Print Preview"
+                    className="w-full h-full object-contain block"
                   />
                 </div>
               ) : pdfPreviewUrl ? (
-                <div className="w-full h-[300px] bg-white rounded-xl border border-slate-300 overflow-hidden">
-                  <iframe
-                    src={pdfPreviewUrl}
-                    title="PDF Preview"
-                    className="w-full h-full border-0"
-                  />
+                <div className="w-full h-[320px] bg-white rounded-xl border border-slate-300 overflow-hidden">
+                  <iframe src={pdfPreviewUrl} title="PDF Preview" className="w-full h-full border-0" />
                 </div>
               ) : (
-                <div className="w-full max-w-[240px] aspect-[210/297] bg-white border-2 border-dashed border-slate-300 rounded-lg flex flex-col items-center justify-center p-4 text-center text-xs text-slate-400">
+                <div className="w-full max-w-[250px] aspect-[210/297] bg-white border-2 border-dashed border-slate-300 rounded-lg flex flex-col items-center justify-center p-4 text-center text-xs text-slate-400">
                   <span className="text-3xl mb-2">📄</span>
                   <p className="font-bold text-slate-500">A4 Sheet Live Preview</p>
                   <p className="mt-1">
-                    Photo ya Aadhaar Front-Back upload karte hi yahan exact A4 print preview dikhega.
+                    Photo ya Aadhaar upload karte hi Auto-Crop &amp; Brightness ke baad yahan final A4 sheet dikhegi.
                   </p>
                 </div>
+              )}
+
+              {autoA4PreviewUrl && (
+                <p className="text-[11px] font-semibold text-slate-500 mt-2 text-center">
+                  Jaisa upar A4 sheet mein dikh raha hai, bilkul waisa hi dukaan par print niklega.
+                </p>
               )}
             </div>
 
@@ -968,7 +1468,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                 disabled={submitting}
                 className="w-full py-3.5 bg-purple-600 hover:bg-purple-700 text-white font-black rounded-xl text-sm shadow-md transition-colors disabled:opacity-60"
               >
-                {submitting ? 'Uploading A4 Sheet...' : `Proceed to Pay ₹${totalAmount.toFixed(2)}`}
+                {submitting ? 'Sending Print-Ready A4...' : `Proceed to Pay ₹${totalAmount.toFixed(2)}`}
               </button>
             </div>
           </div>
@@ -1005,7 +1505,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
             {activeOrder.payment_status === 'customer_claimed_paid' &&
               'Waiting for Shop Verification — Shopkeeper apne UPI app mein payment check karke print start karenge.'}
             {activeOrder.payment_status === 'payment_verified' &&
-              'Payment Verified! Aapka document Print Agent ko bhej diya gaya hai.'}
+              'Payment Verified! Aapka Print-Ready A4 document Print Agent ko bhej diya gaya hai.'}
             {activeOrder.payment_status === 'rejected' &&
               'Payment Rejected — Counter par shopkeeper se sampark karein.'}
           </div>
