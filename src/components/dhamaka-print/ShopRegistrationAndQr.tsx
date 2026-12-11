@@ -439,7 +439,7 @@ export default function ShopRegistrationAndQr({
             <div className="p-4 rounded-xl bg-purple-50 border border-purple-200 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs font-black text-purple-900">
-                  Auto-Print Windows Software (.exe) — Cyber Cafe PC Ke Liye
+                  Auto-Print Windows Software (.exe) - Cyber Cafe PC Ke Liye
                 </p>
                 <a
                   href="https://drive.google.com/uc?export=download&id=14RXYCOoDJnPKrcvkGUPE7LAnmtai59xQ"
@@ -453,15 +453,7 @@ export default function ShopRegistrationAndQr({
               <ol className="text-[11px] text-purple-900/90 space-y-0.5 list-decimal list-inside">
                 <li>Download karke install karein (Google Drive par &ldquo;Download anyway&rdquo; aur Windows popup par &ldquo;More info &rarr; Run anyway&rdquo; dabayein).</li>
                 <li>App khol kar apna Shop Code (<strong>{foundShop.shop_code}</strong>) aur Printer select karke <strong>Save Settings</strong> dabayein.</li>
-                <li>Bas — ab Dashboard par Payment Verify karte hi printer se turant auto-print nikal jayega.</li>
-              </ol>
-            </div>
-
-            
-              <ol className="text-[11px] text-purple-900/90 space-y-0.5 list-decimal list-inside">
-                <li>Download karke install karein (Google Drive par &ldquo;Download anyway&rdquo; aur Windows popup par &ldquo;More info &rarr; Run anyway&rdquo; dabayein).</li>
-                <li>App khol kar apna Shop Code (<strong>{foundShop.shop_code}</strong>) aur Printer select karke <strong>Save Settings</strong> dabayein.</li>
-                <li>Bas — ab Dashboard par Payment Verify karte hi printer se turant auto-print nikal jayega.</li>
+                <li>Bas - ab Dashboard par Payment Verify karte hi printer se turant auto-print nikal jayega.</li>
               </ol>
             </div>
           </div>
