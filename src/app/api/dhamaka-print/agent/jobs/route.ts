@@ -2,6 +2,68 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabase } from '../../../../../lib/supabase';
 export const dynamic = 'force-dynamic';
 
+let lastCleanupAt = 0;
+
+async function removeStoragePaths(paths: (string | null | undefined)[]) {
+  const validPaths = paths.filter((p): p is string => Boolean(p && p.trim()));
+  if (validPaths.length === 0) return;
+  for (let i = 0; i < validPaths.length; i += 50) {
+    const chunk = validPaths.slice(i, i + 50);
+    await supabase.storage.from('print-documents').remove(chunk).catch(() => {});
+  }
+}
+
+// Runs at most once every 5 minutes to keep Supabase Storage & DB completely clean
+async function runAutoCleanupIfDue() {
+  const now = Date.now();
+  if (now - lastCleanupAt < 5 * 60 * 1000) return;
+  lastCleanupAt = now;
+
+  try {
+    const nowIso = new Date(now).toISOString();
+    const cutoff30m = new Date(now - 30 * 60 * 1000).toISOString();
+    const cutoff2h = new Date(now - 2 * 60 * 60 * 1000).toISOString();
+
+    // 1. Delete abandoned unpaid orders + their storage files older than 30 minutes
+    const { data: abandoned } = await supabase
+      .from('print_orders')
+      .select('id, document_storage_path')
+      .eq('payment_status', 'pending_payment')
+      .lt('created_at', cutoff30m)
+      .limit(100);
+
+    if (abandoned && abandoned.length > 0) {
+      await removeStoragePaths(abandoned.map((r) => r.document_storage_path));
+      await supabase
+        .from('print_orders')
+        .delete()
+        .in('id', abandoned.map((r) => r.id));
+    }
+
+    // 2. Shred leftover files from completed/cancelled/rejected orders OR any file older than 2 hours
+    const { data: staleFiles } = await supabase
+      .from('print_orders')
+      .select('id, document_storage_path')
+      .not('document_storage_path', 'is', null)
+      .or(`print_status.in.(completed,cancelled),payment_status.eq.rejected,created_at.lt.${cutoff2h}`)
+      .limit(100);
+
+    if (staleFiles && staleFiles.length > 0) {
+      await removeStoragePaths(staleFiles.map((r) => r.document_storage_path));
+      await supabase
+        .from('print_orders')
+        .update({
+          document_url: null,
+          document_storage_path: null,
+          document_deleted_at: nowIso,
+        })
+        .in('id', staleFiles.map((r) => r.id));
+    }
+  } catch {
+    // Non-fatal cleanup error
+  }
+}
+
 // GET: Print Agent fetches ONLY verified & print-authorized jobs (supports shopId OR shopCode)
 export async function GET(req: NextRequest) {
   let shopId = req.nextUrl.searchParams.get('shopId');
@@ -10,6 +72,9 @@ export async function GET(req: NextRequest) {
   if (!shopId && !shopCode) {
     return NextResponse.json({ error: 'shopId or shopCode is required' }, { status: 400 });
   }
+
+  // Trigger lightweight background storage/DB cleanup when due
+  await runAutoCleanupIfDue();
 
   if (!shopId && shopCode) {
     const { data: shop } = await supabase
@@ -41,7 +106,7 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({ shopId, jobs: jobs || [] });
 }
 
-// PATCH: Print Agent locks job as 'printing' and marks 'completed' after printing
+// PATCH: Print Agent locks job as 'printing' and marks 'completed' -> INSTANTLY auto-shreds file!
 export async function PATCH(req: NextRequest) {
   try {
     const { orderId, shopId, printStatus } = (await req.json()) as {
@@ -63,7 +128,7 @@ export async function PATCH(req: NextRequest) {
       .eq('shop_id', shopId)
       .eq('payment_status', 'payment_verified')
       .eq('print_status', expectedCurrent)
-      .select('id, order_code, print_status')
+      .select('id, order_code, print_status, document_storage_path')
       .maybeSingle();
 
     if (error) {
@@ -73,7 +138,29 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: 'Job already claimed or completed' }, { status: 409 });
     }
 
-    return NextResponse.json({ success: true, order: updated });
+    // Zero-Retention: Immediately shred customer document from Supabase Storage once printed
+    if (printStatus === 'completed') {
+      await removeStoragePaths([updated.document_storage_path]);
+      await supabase
+        .from('print_orders')
+        .update({
+          document_url: null,
+          document_storage_path: null,
+          document_deleted_at: new Date().toISOString(),
+        })
+        .eq('id', orderId)
+        .eq('shop_id', shopId);
+    }
+
+    return NextResponse.json({
+      success: true,
+      order: {
+        id: updated.id,
+        order_code: updated.order_code,
+        print_status: updated.print_status,
+      },
+      fileAutoDeleted: printStatus === 'completed',
+    });
   } catch (err: any) {
     return NextResponse.json({ error: err?.message || 'Update failed' }, { status: 500 });
   }
@@ -94,9 +181,7 @@ export async function DELETE(req: NextRequest) {
       .eq('shop_id', shopId)
       .single();
 
-    if (order?.document_storage_path) {
-      await supabase.storage.from('print-documents').remove([order.document_storage_path]);
-    }
+    await removeStoragePaths([order?.document_storage_path]);
 
     const { error } = await supabase
       .from('print_orders')

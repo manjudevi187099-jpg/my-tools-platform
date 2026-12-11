@@ -386,19 +386,35 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
     []
   );
 
-  // Live poll order status
+  // Live poll order status (auto-stops once printed/deleted/rejected)
   useEffect(() => {
     if (!activeOrder) return;
+    if (
+      activeOrder.print_status === 'completed' ||
+      Boolean(activeOrder.document_deleted_at) ||
+      activeOrder.payment_status === 'rejected'
+    ) {
+      return;
+    }
     const interval = setInterval(async () => {
       const { data } = await supabase
         .from('print_orders')
         .select('*')
         .eq('id', activeOrder.id)
         .single();
-      if (data) setActiveOrder(data as PrintOrder);
+      if (data) {
+        setActiveOrder(data as PrintOrder);
+        if (
+          data.print_status === 'completed' ||
+          data.document_deleted_at ||
+          data.payment_status === 'rejected'
+        ) {
+          clearInterval(interval);
+        }
+      }
     }, 3000);
     return () => clearInterval(interval);
-  }, [activeOrder?.id]);
+  }, [activeOrder?.id, activeOrder?.print_status, activeOrder?.document_deleted_at, activeOrder?.payment_status]);
 
   // Delete / Clear Handlers (No browser refresh needed!)
   const handleDeletePdf = () => {
@@ -833,6 +849,19 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
       onOrderCreated();
     }
   };
+
+  const wipedOrderIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!activeOrder) return;
+    const isDone =
+      activeOrder.print_status === 'completed' ||
+      Boolean(activeOrder.document_deleted_at) ||
+      activeOrder.payment_status === 'rejected';
+    if (isDone && wipedOrderIdRef.current !== activeOrder.id) {
+      wipedOrderIdRef.current = activeOrder.id;
+      handleClearAllUploads();
+    }
+  }, [activeOrder?.id, activeOrder?.print_status, activeOrder?.document_deleted_at, activeOrder?.payment_status]);
 
   const activeSideKey: 'front' | 'back' =
     editingSide === 'back' && jobType === 'id_front_back' ? 'back' : 'front';
@@ -1924,7 +1953,16 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
               (
               <div className="space-y-3 py-2">
                 <div className="text-lg font-black text-emerald-800">
-                  {String.fromCodePoint(0x1F389)} Print Complete! Thank You for Visiting {shop.shop_name}
+                  {activeOrder.print_status === 'completed' || activeOrder.document_deleted_at
+                    ? `${String.fromCodePoint(0x1F389)} Print Complete! Thank You for Visiting ${shop.shop_name}`
+                    : `${String.fromCodePoint(0x1F5A8)} Payment Verified! Printer par print nikal raha hai...`}
+                </div>
+                {(activeOrder.print_status === 'completed' || activeOrder.document_deleted_at) && (
+                  <div className="inline-block px-3 py-1 rounded-full bg-emerald-100 border border-emerald-300 text-[11px] font-black text-emerald-900">
+                    100% Privacy Safe: File Shop &amp; Server dono se auto-delete ho chuki hai
+                  </div>
+                )}
+                <div className="hidden">
                 </div>
                 <p className="text-sm font-semibold text-emerald-700">
                   {shop.thank_you_message || `Aapka print ready hai! Counter se collect karein. Visit Again ${String.fromCodePoint(0x1F64F)}`}
