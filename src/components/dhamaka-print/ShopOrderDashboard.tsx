@@ -419,15 +419,6 @@ export default function ShopOrderDashboard({ shop, orders, onRefresh }: Props) {
             >
               {soundEnabled ? 'Sound Alert: ON' : 'Sound Alert: OFF'}
             </button>
-            <a
-              href="https://drive.google.com/uc?export=download&id=14RXYCOoDJnPKrcvkGUPE7LAnmtai59xQ"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-3.5 py-2 text-xs font-black bg-purple-600 hover:bg-purple-700 text-white rounded-xl shadow-sm"
-              title="Windows PC ke liye Auto-Print Desktop Software (.exe) download karein"
-            >
-              Download Print Software (.exe)
-            </a>
             <button
               onClick={handleExportCsv}
               className="px-3.5 py-2 text-xs font-bold bg-slate-900 hover:bg-purple-600 text-white rounded-xl"
