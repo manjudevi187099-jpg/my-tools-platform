@@ -94,6 +94,10 @@ export default function ShopPaymentSettings({ shop, onUpdated }: Props) {
         gateway_key_id: form.gateway_key_id || null,
         gateway_key_secret: form.gateway_key_secret || null,
         gateway_webhook_secret: form.gateway_webhook_secret || null,
+        whatsapp_channel_url: form.whatsapp_channel_url || null,
+        thank_you_message: form.thank_you_message || null,
+        shop_address: form.shop_address || null,
+        shop_timings: form.shop_timings || null,
         updated_at: new Date().toISOString(),
       })
       .eq('id', shop.id)
@@ -312,6 +316,63 @@ export default function ShopPaymentSettings({ shop, onUpdated }: Props) {
               </div>
             </>
           )}
+        </div>
+      </div>
+
+      {/* Customer Experience & Shop Profile */}
+      <div className="p-4 rounded-xl bg-emerald-50/60 border border-emerald-200 space-y-3">
+        <h3 className="text-sm font-black text-emerald-900">
+          Customer Thank You Screen &amp; WhatsApp Channel
+        </h3>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">
+              WhatsApp Channel / Group URL
+            </label>
+            <input
+              type="url"
+              placeholder="https://whatsapp.com/channel/..."
+              value={form.whatsapp_channel_url || ''}
+              onChange={(e) => setForm({ ...form, whatsapp_channel_url: e.target.value })}
+              className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">
+              Shop Timings (Optional)
+            </label>
+            <input
+              type="text"
+              placeholder="e.g. 9:00 AM - 8:00 PM (Mon-Sun)"
+              value={form.shop_timings || ''}
+              onChange={(e) => setForm({ ...form, shop_timings: e.target.value })}
+              className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">
+              Shop Address (Optional)
+            </label>
+            <input
+              type="text"
+              placeholder="e.g. Main Road, Madhuban, Bihar"
+              value={form.shop_address || ''}
+              onChange={(e) => setForm({ ...form, shop_address: e.target.value })}
+              className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">
+              Custom Thank You Message
+            </label>
+            <input
+              type="text"
+              placeholder="Thank you for visiting! Please visit again."
+              value={form.thank_you_message || ''}
+              onChange={(e) => setForm({ ...form, thank_you_message: e.target.value })}
+              className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"
+            />
+          </div>
         </div>
       </div>
 

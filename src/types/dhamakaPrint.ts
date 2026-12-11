@@ -36,6 +36,10 @@ export interface PrintShop {
   gateway_key_id?: string | null;
   gateway_key_secret?: string | null;
   gateway_webhook_secret?: string | null;
+  whatsapp_channel_url?: string | null;
+  thank_you_message?: string | null;
+  shop_address?: string | null;
+  shop_timings?: string | null;
 }
 
 export interface PrintOrder {

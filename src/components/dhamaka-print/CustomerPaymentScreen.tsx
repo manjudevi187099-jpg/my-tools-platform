@@ -1921,7 +1921,33 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
             {activeOrder.payment_status === 'customer_claimed_paid' &&
               'Waiting for Shop Verification — Shopkeeper apne UPI app mein payment check karke print start karenge.'}
             {activeOrder.payment_status === 'payment_verified' &&
-              'Payment Verified! Aapka Print-Ready A4 document Print Agent ko bhej diya gaya hai.'}
+              (
+              <div className="space-y-3 py-2">
+                <div className="text-lg font-black text-emerald-800">
+                  ?? Print Complete! Thank You for Visiting {shop.shop_name}
+                </div>
+                <p className="text-sm font-semibold text-emerald-700">
+                  {shop.thank_you_message || 'Aapka print ready hai! Counter se collect karein. Visit Again ??'}
+                </p>
+                {(shop.shop_address || shop.shop_timings) && (
+                  <p className="text-xs text-slate-600">
+                    {shop.shop_address}{shop.shop_address && shop.shop_timings ? ' � ' : ''}{shop.shop_timings}
+                  </p>
+                )}
+                {shop.whatsapp_channel_url && (
+                  <div className="pt-1">
+                    <a
+                      href={shop.whatsapp_channel_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shadow-sm transition-all"
+                    >
+                      ?? Join Our WhatsApp Channel
+                    </a>
+                  </div>
+                )}
+              </div>
+            )}
             {activeOrder.payment_status === 'rejected' &&
               'Payment Rejected — Counter par shopkeeper se sampark karein.'}
           </div>
