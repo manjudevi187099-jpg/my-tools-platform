@@ -235,7 +235,90 @@ export default function HomePage() {
         </section>
 
         {/* 🌟 TOOLS SECTION 🌟 */}
-        <section id="tools" className="py-20 px-4 max-w-7xl mx-auto">
+        <section id="tools" className="py-16 px-4 max-w-7xl mx-auto">
+          {/* NEW & FEATURED TOOLS */}
+          {(() => {
+            const q = searchQuery.trim().toLowerCase();
+            const featuredItems = [
+              {
+                href: '/dhamaka-print',
+                badge: 'NEW • CYBER CAFE & SELF-PRINT',
+                badgeClass: 'bg-purple-100 text-purple-700 border-purple-200',
+                cardClass: 'from-white to-purple-50/50 border-purple-200 hover:border-purple-600',
+                titleClass: 'group-hover:text-purple-700',
+                icon: '🖨️',
+                title: 'Dhamaka Print — QR Self-Service Printing',
+                desc: 'QR scan karke mobile se PDF, Photo ya Aadhaar Front-Back bhejein, page select karein aur shop printer se auto-print lein. Print ke baad file auto-delete.',
+                keywords: 'dhamaka print qr shop cyber cafe pdf admit card auto print',
+              },
+              {
+                href: '/tools/ai-document-scanner',
+                badge: 'NEW • AI CAMSCANNER ALTERNATIVE',
+                badgeClass: 'bg-emerald-100 text-emerald-700 border-emerald-200',
+                cardClass: 'from-white to-emerald-50/50 border-emerald-200 hover:border-emerald-600',
+                titleClass: 'group-hover:text-emerald-700',
+                icon: '📄',
+                title: 'AI Document Scanner — Auto Crop & HD PDF',
+                desc: 'Mobile camera ya photo se document ke 4 corners auto-detect karke perspective straighten karein, Magic Color / B&W filter lagayein aur multi-page PDF banayein.',
+                keywords: 'ai document scanner scan pdf camscanner crop ocr photo to pdf',
+              },
+            ].filter(
+              (item) =>
+                !q ||
+                item.title.toLowerCase().includes(q) ||
+                item.desc.toLowerCase().includes(q) ||
+                item.keywords.includes(q)
+            );
+
+            if (featuredItems.length === 0) return null;
+
+            return (
+              <div id="featured-new-tools" className="mb-16">
+                <div className="mb-6 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-4">
+                  <h2 className="text-2xl md:text-3xl font-black text-slate-900 flex items-center gap-3">
+                    <span className="px-3 py-1 bg-purple-600 text-white text-xs font-black rounded-xl uppercase tracking-wider">
+                      New
+                    </span>
+                    Featured &amp; Latest Launches
+                  </h2>
+                  <span className="text-xs font-bold text-slate-500">
+                    Cyber Cafe &amp; Instant Document Tools
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  {featuredItems.map((item) => (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      className={`group flex items-start gap-4 p-6 bg-gradient-to-br ${item.cardClass} border-2 rounded-3xl hover:shadow-xl transition-all`}
+                    >
+                      <div className="text-4xl bg-white p-4 rounded-2xl shadow-sm border border-slate-100 group-hover:scale-110 transition-transform shrink-0">
+                        {item.icon}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <span
+                          className={`inline-block text-[10px] font-black px-2.5 py-0.5 rounded-full border mb-2 ${item.badgeClass}`}
+                        >
+                          {item.badge}
+                        </span>
+                        <h3
+                          className={`font-black text-slate-900 text-xl leading-snug transition-colors ${item.titleClass}`}
+                        >
+                          {item.title}
+                        </h3>
+                        <p className="text-sm text-slate-600 mt-2 leading-relaxed">
+                          {item.desc}
+                        </p>
+                        <span className="inline-flex items-center gap-1 mt-3 text-xs font-black text-slate-900 group-hover:translate-x-1 transition-transform">
+                          Open Tool &rarr;
+                        </span>
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
           {isLoading ? (
             <div className="text-center py-20">
                <div className="w-12 h-12 border-4 border-purple-200 border-t-purple-600 rounded-full animate-spin mx-auto"></div>
