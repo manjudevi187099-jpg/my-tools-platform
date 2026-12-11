@@ -1,4 +1,5 @@
 'use client';
+import { getPdfPageCount, parsePageRange, extractSelectedPdfPages } from '../../utils/pdfPageTrimmer';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../../lib/supabase';
@@ -140,6 +141,19 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
   const [jobType, setJobType] = useState<UploadJobType>('standard_doc');
   const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
+  const [pdfTotalDetectedPages, setPdfTotalDetectedPages] = useState<number>(0);
+  const [pdfPageMode, setPdfPageMode] = useState<'all' | 'first' | 'custom'>('all');
+  const [pdfCustomRange, setPdfCustomRange] = useState<string>('1');
+
+  useEffect(() => {
+    if (!pdfFile || pdfTotalDetectedPages <= 0) return;
+    if (pdfPageMode === 'all') setTotalPages(pdfTotalDetectedPages);
+    else if (pdfPageMode === 'first') setTotalPages(1);
+    else {
+      const parsed = parsePageRange(pdfCustomRange, pdfTotalDetectedPages);
+      setTotalPages(Math.max(1, parsed.length));
+    }
+  }, [pdfFile, pdfTotalDetectedPages, pdfPageMode, pdfCustomRange]);
   const [frontItem, setFrontItem] = useState<EditableImageSlot | null>(null);
   const [backItem, setBackItem] = useState<EditableImageSlot | null>(null);
   const [editingSide, setEditingSide] = useState<'front' | 'back'>('front');
@@ -419,7 +433,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
   // Delete / Clear Handlers (No browser refresh needed!)
   const handleDeletePdf = () => {
     if (pdfPreviewUrl) URL.revokeObjectURL(pdfPreviewUrl);
-    setPdfFile(null);
+    setPdfFile(null); setPdfTotalDetectedPages(0); setPdfPageMode('all'); setPdfCustomRange('1');
     setPdfPreviewUrl(null);
     setTotalPages(1);
     setErrorMsg(null);
@@ -439,7 +453,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
 
   const handleClearAllUploads = () => {
     if (pdfPreviewUrl) URL.revokeObjectURL(pdfPreviewUrl);
-    setPdfFile(null);
+    setPdfFile(null); setPdfTotalDetectedPages(0); setPdfPageMode('all'); setPdfCustomRange('1');
     setPdfPreviewUrl(null);
     setFrontItem(null);
     setBackItem(null);
@@ -464,6 +478,13 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
       setBackItem(null);
       setA4Boxes([]);
       setPdfFile(file);
+      setPdfTotalDetectedPages(0);
+      setPdfPageMode('all');
+      setPdfCustomRange('1');
+      getPdfPageCount(file).then((cnt) => {
+        setPdfTotalDetectedPages(cnt);
+        if (cnt > 0) setTotalPages(cnt);
+      });
       setPdfPreviewUrl(URL.createObjectURL(file));
       return;
     }
@@ -499,7 +520,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
       };
 
       if (pdfPreviewUrl) URL.revokeObjectURL(pdfPreviewUrl);
-      setPdfFile(null);
+      setPdfFile(null); setPdfTotalDetectedPages(0); setPdfPageMode('all'); setPdfCustomRange('1');
       setPdfPreviewUrl(null);
       setTotalPages(1);
       setShowEditorPanel(true);
@@ -751,6 +772,13 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
       setErrorMsg('Kripya koi document upload karein ya camera se photo khinchein.');
       return;
     }
+    if (pdfFile && pdfTotalDetectedPages > 1 && pdfPageMode === 'custom') {
+      const validPages = parsePageRange(pdfCustomRange, pdfTotalDetectedPages);
+      if (validPages.length === 0) {
+        setErrorMsg(`Kripya sahi page number daalein (1 se ${pdfTotalDetectedPages} ke beech, jaise: 1 ya 1-2).`);
+        return;
+      }
+    }
     if (jobType === 'id_front_back' && (!frontItem || !backItem)) {
       setErrorMsg('Aadhaar / ID Mode mein Front aur Back dono photos upload karein.');
       return;
@@ -765,8 +793,17 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
       let uploadFileName: string;
 
       if (pdfFile) {
-        uploadBlob = pdfFile;
-        uploadFileName = pdfFile.name;
+        if (pdfTotalDetectedPages > 1 && pdfPageMode !== 'all') {
+          const pagesToKeep =
+            pdfPageMode === 'first'
+              ? [1]
+              : parsePageRange(pdfCustomRange, pdfTotalDetectedPages);
+          uploadBlob = await extractSelectedPdfPages(pdfFile, pagesToKeep);
+          uploadFileName = `${pdfFile.name.replace(/\.pdf$/i, '')}_p${pagesToKeep.join('-')}.pdf`;
+        } else {
+          uploadBlob = pdfFile;
+          uploadFileName = pdfFile.name;
+        }
       } else {
         // Render final A4 JPEG matching exact dragged/resized preview positions!
         const finalA4Url = await renderFinalA4JpegFromBoxes(
@@ -1086,6 +1123,52 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                     >
                       🗑 Delete PDF
                     </button>
+                  </div>
+                )}
+                {pdfFile && pdfTotalDetectedPages > 1 && (
+                  <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 space-y-2 text-xs">
+                    <div className="font-black text-indigo-900">
+                      Is PDF mein {pdfTotalDetectedPages} Pages hain — Kaunse print karne hain?
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setPdfPageMode('all')}
+                        className={`px-3 py-1.5 rounded-lg font-bold border ${pdfPageMode === 'all' ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-700 border-slate-300'}`}
+                      >
+                        All ({pdfTotalDetectedPages} Pages)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPdfPageMode('first')}
+                        className={`px-3 py-1.5 rounded-lg font-bold border ${pdfPageMode === 'first' ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-700 border-slate-300'}`}
+                      >
+                        Sirf Page 1 (Admit Card)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPdfPageMode('custom')}
+                        className={`px-3 py-1.5 rounded-lg font-bold border ${pdfPageMode === 'custom' ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-700 border-slate-300'}`}
+                      >
+                        Custom Pages
+                      </button>
+                    </div>
+                    {pdfPageMode === 'custom' && (
+                      <div className="space-y-1">
+                        <input
+                          type="text"
+                          value={pdfCustomRange}
+                          onChange={(e) => setPdfCustomRange(e.target.value)}
+                          placeholder="Jaise: 1, 3 ya 1-2"
+                          className="w-full px-3 py-1.5 bg-white border border-indigo-300 rounded-lg font-bold text-slate-800"
+                        />
+                        <div className="text-[11px] font-bold text-indigo-800">
+                          {parsePageRange(pdfCustomRange, pdfTotalDetectedPages).length > 0
+                            ? `Print honge: Page ${parsePageRange(pdfCustomRange, pdfTotalDetectedPages).join(', ')} (${parsePageRange(pdfCustomRange, pdfTotalDetectedPages).length} page)`
+                            : `Sahi page number likhein (1 se ${pdfTotalDetectedPages} ke beech)`}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -1621,7 +1704,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                   min={1}
                   max={500}
                   value={totalPages}
-                  disabled={jobType === 'id_front_back'}
+                  disabled={jobType === 'id_front_back' || pdfTotalDetectedPages > 0}
                   onChange={(e) => setTotalPages(Math.max(1, Number(e.target.value)))}
                   className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-bold disabled:bg-slate-100"
                 />
