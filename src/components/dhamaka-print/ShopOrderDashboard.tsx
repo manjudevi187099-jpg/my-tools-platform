@@ -113,10 +113,7 @@ export default function ShopOrderDashboard({ shop, orders, onRefresh }: Props) {
         action === 'approve_print'
       ) {
         setAlertMsg(`Payment Verified (${order.order_code})! Print shuru ho raha hai...`);
-        const printRes = await triggerOrderPrint(updatedOrder);
-        if (!printRes.ok && printRes.error) {
-          setErrorMsg(printRes.error);
-        }
+        // Silent print handled automatically by Dhamaka Print Agent
       } else if (action === 'confirm_payment') {
         setAlertMsg(
           'Payment Verified! Manual approval ON hai — print shuru karne ke liye "Approve & Print" dabayein.'
