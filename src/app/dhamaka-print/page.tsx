@@ -20,7 +20,7 @@ function DhamakaPrintContent() {
   const [loading, setLoading] = useState(true);
 
   const loadShopAndOrders = useCallback(async (targetCode?: string) => {
-    const codeToLoad = targetCode || urlShopCode || 'dhamaka-demo';
+    const savedCode = typeof window !== 'undefined' ? localStorage.getItem('dhamaka_active_shop') : null; const codeToLoad = targetCode || urlShopCode || savedCode || 'dhamaka-demo';
     const { data: shopData } = await supabase
       .from('print_shops')
       .select('*')
@@ -62,7 +62,7 @@ function DhamakaPrintContent() {
         <div className="max-w-6xl mx-auto px-4 min-h-16 py-2 flex flex-wrap items-center justify-between gap-3">
           <Link href="/" className="flex items-center gap-2.5">
             <img src="/logo-icon.png" alt="DhamakaTools" className="w-9 h-9 object-contain" />
-            <span className="text-lg font-black text-slate-900">DHAMAKA PRINT</span>
+            <span className="text-lg font-black text-slate-900">DHAMAKA PRINT</span>{shop && !isDirectCustomerQrScan && (<span className="px-2.5 py-1 rounded-lg bg-purple-100 text-purple-800 text-xs font-black">{shop.shop_code}</span>)}
           </Link>
 
           {!isDirectCustomerQrScan && (
@@ -100,7 +100,7 @@ function DhamakaPrintContent() {
         ) : tab === 'register_qr' && !isDirectCustomerQrScan ? (
           <ShopRegistrationAndQr
             onShopSelected={(selectedShop, nextTab) => {
-              setShop(selectedShop);
+              if (typeof window !== 'undefined') localStorage.setItem('dhamaka_active_shop', selectedShop.shop_code); setShop(selectedShop);
               loadShopAndOrders(selectedShop.shop_code);
               if (nextTab) setTab(nextTab);
             }}
