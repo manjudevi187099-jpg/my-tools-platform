@@ -70,7 +70,7 @@ export async function renderA4SheetToDataUrl(
 
   return format === 'image/png'
     ? canvas.toDataURL('image/png')
-    : canvas.toDataURL('image/jpeg', 0.95);
+    : canvas.toDataURL('image/jpeg', 0.85);
 }
 
 /**

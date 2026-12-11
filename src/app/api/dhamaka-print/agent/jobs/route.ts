@@ -73,8 +73,6 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'shopId or shopCode is required' }, { status: 400 });
   }
 
-  // Trigger lightweight background storage/DB cleanup when due
-  await runAutoCleanupIfDue();
 
   if (!shopId && shopCode) {
     const { data: shop } = await supabase
@@ -102,6 +100,9 @@ export async function GET(req: NextRequest) {
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+  if (!jobs || jobs.length === 0) {
+    await runAutoCleanupIfDue();
   }
   return NextResponse.json({ shopId, jobs: jobs || [] });
 }
