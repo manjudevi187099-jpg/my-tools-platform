@@ -52,7 +52,7 @@ function DhamakaPrintContent() {
   useEffect(() => {
     if (typeof window !== 'undefined' && !isDirectCustomerQrScan) {
       const authFlag = localStorage.getItem('dhamaka_shop_logged_in');
-      if (authFlag === 'true') setIsShopLoggedIn(true);
+      if (authFlag === 'true') { setIsShopLoggedIn(true); setTab('dashboard'); }
     }
   }, [isDirectCustomerQrScan]);
 
@@ -73,7 +73,7 @@ function DhamakaPrintContent() {
         .select('*')
         .eq('shop_id', shopData.id)
         .order('created_at', { ascending: false })
-        .limit(50);
+        .limit(200);
 
       setOrders((orderData as PrintOrder[]) || []);
     }
@@ -266,7 +266,6 @@ function DhamakaPrintContent() {
                       { id: 'dashboard', label: `Shop Dashboard (${orders.length})` },
                       { id: 'settings', label: 'Shop Settings' },
                       { id: 'register_qr', label: 'My QR Poster' },
-                      { id: 'customer', label: 'Customer Screen' },
                     ] as const
                   ).map((t) => (
                     <button
@@ -570,7 +569,7 @@ function DhamakaPrintContent() {
           </div>
         ) : (
           <>
-            {(tab === 'customer' || isDirectCustomerQrScan || !isShopLoggedIn) && (
+            {(isDirectCustomerQrScan || !isShopLoggedIn) && (
               <CustomerPaymentScreen
                 shop={shop}
                 onOrderCreated={() => loadShopAndOrders(shop.shop_code)}
