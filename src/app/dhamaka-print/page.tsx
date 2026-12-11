@@ -168,7 +168,7 @@ function DhamakaPrintContent() {
                   }}
                   className="px-4 py-2 rounded-xl text-xs font-black bg-slate-900 text-white hover:bg-purple-600 transition-all"
                 >
-                  ?? Shop Login
+                  {String.fromCodePoint(0x1F510)} Shop Login
                 </button>
               )}
             </div>
@@ -186,7 +186,7 @@ function DhamakaPrintContent() {
                 onClick={() => setShowLoginModal(false)}
                 className="text-slate-400 hover:text-slate-700 font-bold text-lg"
               >
-                ?
+                X
               </button>
             </div>
             <form onSubmit={handleShopLogin} className="space-y-3">
@@ -234,7 +234,7 @@ function DhamakaPrintContent() {
                 }}
                 className="text-xs font-bold text-purple-600 hover:underline"
               >
-                Nayi Shop Register karni hai? Yahan click karein ?
+                Nayi Shop Register karni hai? Yahan click karein -&gt;
               </button>
             </div>
           </div>

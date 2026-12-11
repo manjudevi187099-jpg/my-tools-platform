@@ -1924,14 +1924,14 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
               (
               <div className="space-y-3 py-2">
                 <div className="text-lg font-black text-emerald-800">
-                  ?? Print Complete! Thank You for Visiting {shop.shop_name}
+                  {String.fromCodePoint(0x1F389)} Print Complete! Thank You for Visiting {shop.shop_name}
                 </div>
                 <p className="text-sm font-semibold text-emerald-700">
-                  {shop.thank_you_message || 'Aapka print ready hai! Counter se collect karein. Visit Again ??'}
+                  {shop.thank_you_message || `Aapka print ready hai! Counter se collect karein. Visit Again ${String.fromCodePoint(0x1F64F)}`}
                 </p>
                 {(shop.shop_address || shop.shop_timings) && (
                   <p className="text-xs text-slate-600">
-                    {shop.shop_address}{shop.shop_address && shop.shop_timings ? ' • ' : ''}{shop.shop_timings}
+                    {shop.shop_address}{shop.shop_address && shop.shop_timings ? ' \u2022 ' : ''}{shop.shop_timings}
                   </p>
                 )}
                 {shop.whatsapp_channel_url && (
@@ -1942,7 +1942,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shadow-sm transition-all"
                     >
-                      ?? Join Our WhatsApp Channel
+                      {String.fromCodePoint(0x1F4AC)} Join Our WhatsApp Channel
                     </a>
                   </div>
                 )}
