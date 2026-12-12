@@ -158,7 +158,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
   const [backItem, setBackItem] = useState<EditableImageSlot | null>(null);
   const [editingSide, setEditingSide] = useState<'front' | 'back'>('front');
   const [showEditorPanel, setShowEditorPanel] = useState<boolean>(false);
-  const [showA4Preview, setShowA4Preview] = useState<boolean>(false);
+  const [showA4Preview, setShowA4Preview] = useState<boolean>(true);
   const [mobileStep, setMobileStep] = useState<1 | 2 | 3>(1);
 
   useEffect(() => {
@@ -1781,9 +1781,9 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                   <button type="button" onClick={() => setCopies((n) => Math.min(100, n + 1))} className="w-10 h-10 rounded-xl bg-purple-600 text-lg font-black text-white">+</button>
                 </div>
               </div>
-              {a4Boxes.length > 0 && (
+              {(a4Boxes.length > 0 || pdfFile) && (
                 <button type="button" onClick={() => setShowA4Preview((v) => !v)} className="w-full py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-black border border-slate-200">
-                  {showA4Preview ? 'Hide A4 Preview' : 'Preview / Adjust A4 Size (Optional)'}
+                  {showA4Preview ? 'Hide Print Preview' : 'Show Print Preview'}
                 </button>
               )}
             </div>
