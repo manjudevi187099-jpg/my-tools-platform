@@ -157,7 +157,25 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
   const [frontItem, setFrontItem] = useState<EditableImageSlot | null>(null);
   const [backItem, setBackItem] = useState<EditableImageSlot | null>(null);
   const [editingSide, setEditingSide] = useState<'front' | 'back'>('front');
-  const [showEditorPanel, setShowEditorPanel] = useState<boolean>(true);
+  const [showEditorPanel, setShowEditorPanel] = useState<boolean>(false);
+  const [showA4Preview, setShowA4Preview] = useState<boolean>(false);
+  const [mobileStep, setMobileStep] = useState<1 | 2 | 3>(1);
+
+  useEffect(() => {
+    try {
+      const n = localStorage.getItem('dp_cust_name');
+      const p = localStorage.getItem('dp_cust_phone');
+      if (n) setCustomerName(n);
+      if (p) setCustomerPhone(p);
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    try {
+      if (customerName.trim()) localStorage.setItem('dp_cust_name', customerName);
+      if (customerPhone.trim()) localStorage.setItem('dp_cust_phone', customerPhone);
+    } catch {}
+  }, [customerName, customerPhone]);
 
   // Interactive 4-Corner Manual Crop State
   const [draggingCorner, setDraggingCorner] = useState<CornerKey | null>(null);
@@ -523,7 +541,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
       setPdfFile(null); setPdfTotalDetectedPages(0); setPdfPageMode('all'); setPdfCustomRange('1');
       setPdfPreviewUrl(null);
       setTotalPages(1);
-      setShowEditorPanel(true);
+      setShowEditorPanel(false);
 
       if (slotType === 'back') {
         setBackItem(newSlot);
@@ -963,11 +981,42 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
       </div>
 
       {!activeOrder ? (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* LEFT COLUMN: Upload + Crop & Brightness Studio + Print Options */}
-          <div className="lg:col-span-7 space-y-5">
+        <div className="max-w-xl mx-auto space-y-4 pb-24">
+          <div className="grid grid-cols-3 gap-2 p-1.5 bg-slate-100 rounded-2xl">
+            {([
+              { s: 1 as const, label: '1. File' },
+              { s: 2 as const, label: '2. Print' },
+              { s: 3 as const, label: '3. Send' },
+            ]).map((item) => {
+              const active = mobileStep === item.s;
+              const done = mobileStep > item.s;
+              return (
+                <button
+                  key={item.s}
+                  type="button"
+                  onClick={() => {
+                    if (item.s > 1 && !pdfFile && a4Boxes.length === 0) {
+                      setErrorMsg('Pehle apna PDF ya Photo upload karein.');
+                      return;
+                    }
+                    setErrorMsg(null);
+                    setMobileStep(item.s);
+                  }}
+                  className={`py-2 px-2 rounded-xl text-xs font-black transition-all ${
+                    active ? 'bg-purple-600 text-white shadow-sm' : done ? 'bg-emerald-100 text-emerald-800' : 'text-slate-500'
+                  }`}
+                >
+                  {done ? '✓ ' : ''}{item.label}
+                </button>
+              );
+            })}
+          </div>
+          {errorMsg && mobileStep !== 3 && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-bold text-red-700">{errorMsg}</div>
+          )}
+          <div className="space-y-4">
             {/* Customer Name & Mobile */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className={`${mobileStep === 3 ? 'grid' : 'hidden'} grid-cols-1 sm:grid-cols-2 gap-3`}>
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
                   Customer Name *
@@ -994,6 +1043,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
               </div>
             </div>
 
+            <div className={mobileStep === 1 ? 'space-y-4' : 'hidden'}>
             {/* 1. Document Type Selector */}
             <div>
               <label className="block text-xs font-black text-slate-800 mb-2">
@@ -1219,7 +1269,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                             type="button"
                             onClick={() => {
                               setEditingSide('front');
-                              setShowEditorPanel(true);
+                              setShowEditorPanel(true); setMobileStep(2);
                             }}
                             className="text-[11px] font-bold text-purple-600 hover:underline"
                           >
@@ -1278,7 +1328,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
                             type="button"
                             onClick={() => {
                               setEditingSide('back');
-                              setShowEditorPanel(true);
+                              setShowEditorPanel(true); setMobileStep(2);
                             }}
                             className="text-[11px] font-bold text-purple-600 hover:underline"
                           >
@@ -1368,6 +1418,8 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
               </div>
             )}
 
+            </div>
+            <div className={mobileStep === 2 ? 'space-y-3' : 'hidden'}>
             {/* INLINE CUSTOMER AUTO/MANUAL CROP + BRIGHTNESS + AUTO CONTRAST STUDIO */}
             {activeEditItem && (
               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-4">
@@ -1695,46 +1747,49 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
               </div>
             )}
 
-            {/* Print Options */}
-            <div className="grid grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Total Pages</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={500}
-                  value={totalPages}
-                  disabled={jobType === 'id_front_back' || pdfTotalDetectedPages > 0}
-                  onChange={(e) => setTotalPages(Math.max(1, Number(e.target.value)))}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-bold disabled:bg-slate-100"
-                />
+            </div>
+            <div className={mobileStep === 2 ? 'space-y-4' : 'hidden'}>
+              <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs">
+                <span className="font-bold text-emerald-800 truncate">
+                  &#10003; {pdfFile ? pdfFile.name : jobType === 'id_front_back' ? 'ID Front & Back Ready' : 'Photo Ready'} ({totalPages} Pg)
+                </span>
+                <button type="button" onClick={() => setMobileStep(1)} className="shrink-0 px-2.5 py-1 rounded-lg bg-white border border-emerald-300 text-emerald-800 font-black">
+                  Change
+                </button>
               </div>
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Color / B&amp;W</label>
-                <select
-                  value={colorMode}
-                  onChange={(e) => setColorMode(e.target.value as 'bw' | 'color')}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-bold bg-white"
-                >
-                  <option value="bw">Black &amp; White</option>
-                  <option value="color">Color Print</option>
-                </select>
+                <label className="block text-xs font-black text-slate-800 mb-2">Print Type Chunein</label>
+                <div className="grid grid-cols-2 gap-3">
+                  <button type="button" onClick={() => setColorMode('bw')} className={`p-3.5 rounded-2xl border-2 text-left transition-all ${colorMode === 'bw' ? 'border-purple-600 bg-purple-50' : 'border-slate-200 bg-white'}`}>
+                    <p className="font-black text-sm text-slate-900">Black &amp; White</p>
+                    <p className="text-xs font-bold text-purple-700 mt-0.5">&#8377;{shop.bw_rate_per_page} / page</p>
+                  </button>
+                  <button type="button" onClick={() => setColorMode('color')} className={`p-3.5 rounded-2xl border-2 text-left transition-all ${colorMode === 'color' ? 'border-purple-600 bg-purple-50' : 'border-slate-200 bg-white'}`}>
+                    <p className="font-black text-sm text-slate-900">Color Print</p>
+                    <p className="text-xs font-bold text-purple-700 mt-0.5">&#8377;{shop.color_rate_per_page} / page</p>
+                  </button>
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Copies</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={100}
-                  value={copies}
-                  onChange={(e) => setCopies(Math.max(1, Number(e.target.value)))}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-bold"
-                />
+              <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+                <div>
+                  <p className="text-sm font-black text-slate-900">Kitni Copies Chahiye?</p>
+                  <p className="text-[11px] font-semibold text-slate-500">{totalPages} Page &times; {copies} Copy = &#8377;{totalAmount.toFixed(2)}</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button type="button" onClick={() => setCopies((n) => Math.max(1, n - 1))} className="w-10 h-10 rounded-xl bg-white border border-slate-300 text-lg font-black text-slate-800">-</button>
+                  <span className="w-8 text-center text-base font-black text-slate-900">{copies}</span>
+                  <button type="button" onClick={() => setCopies((n) => Math.min(100, n + 1))} className="w-10 h-10 rounded-xl bg-purple-600 text-lg font-black text-white">+</button>
+                </div>
               </div>
+              {a4Boxes.length > 0 && (
+                <button type="button" onClick={() => setShowA4Preview((v) => !v)} className="w-full py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-black border border-slate-200">
+                  {showA4Preview ? 'Hide A4 Preview' : 'Preview / Adjust A4 Size (Optional)'}
+                </button>
+              )}
             </div>
 
             {/* 3. Payment Option Picker */}
-            <div>
+            <div className={mobileStep === 3 ? 'space-y-2' : 'hidden'}>
               <label className="block text-xs font-black text-slate-800 mb-2">
                 3. Choose Payment Option
               </label>
@@ -1790,8 +1845,8 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
           </div>
 
           {/* RIGHT COLUMN: INTERACTIVE DRAG & RESIZE A4 PREVIEW + CHARGE SUMMARY */}
-          <div className="lg:col-span-5 space-y-4 lg:sticky lg:top-20">
-            <div className="bg-slate-100 border border-slate-200 rounded-2xl p-4 flex flex-col items-center">
+          <div className="space-y-4">
+            <div className={`${mobileStep === 2 && showA4Preview ? 'flex' : 'hidden'} bg-slate-100 border border-slate-200 rounded-2xl p-4 flex-col items-center`}>
               <div className="w-full flex items-center justify-between gap-2 mb-2">
                 <span className="text-xs font-black text-slate-800 uppercase">
                   Live Interactive A4 Preview
@@ -1960,7 +2015,7 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
             </div>
 
             {/* PRINT CHARGE SUMMARY & SUBMIT */}
-            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-5 space-y-4">
+            <div className={`${mobileStep === 3 ? 'block' : 'hidden'} bg-slate-50 border border-slate-200 rounded-2xl p-5 space-y-4`}>
               <h3 className="text-xs font-black text-slate-900 uppercase tracking-wide">
                 Print Charge Summary
               </h3>
@@ -1998,6 +2053,40 @@ export default function CustomerPaymentScreen({ shop, onOrderCreated }: Props) {
               >
                 {submitting ? 'Sending Print-Ready A4...' : `Proceed to Pay ₹${totalAmount.toFixed(2)}`}
               </button>
+            </div>
+          </div>
+
+          <div className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur border-t border-slate-200 px-4 py-3 shadow-lg">
+            <div className="max-w-xl mx-auto flex items-center justify-between gap-3">
+              <div>
+                <p className="text-[11px] font-bold text-slate-500">{totalPages} Pg &times; {copies} &bull; {colorMode === 'color' ? 'Color' : 'B&W'}</p>
+                <p className="text-lg font-black text-purple-700 leading-tight">&#8377;{totalAmount.toFixed(2)}</p>
+              </div>
+              <div className="flex items-center gap-2">
+                {mobileStep > 1 && (
+                  <button type="button" onClick={() => { setErrorMsg(null); setMobileStep((s) => (s === 3 ? 2 : 1)); }} className="px-3.5 py-3 rounded-xl bg-slate-100 text-slate-800 text-xs font-black">
+                    &larr; Back
+                  </button>
+                )}
+                {mobileStep < 3 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (mobileStep === 1 && !pdfFile && a4Boxes.length === 0) { setErrorMsg('Pehle apna PDF ya Photo upload karein.'); return; }
+                      setErrorMsg(null);
+                      setMobileStep((s) => (s === 1 ? 2 : 3));
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="px-5 py-3 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-sm font-black shadow-md"
+                  >
+                    Aage Badhein &rarr;
+                  </button>
+                ) : (
+                  <button type="button" onClick={handleCreateOrder} disabled={submitting} className="px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-black shadow-md disabled:opacity-60">
+                    {submitting ? 'Sending...' : 'Order Bhejein'}
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>
