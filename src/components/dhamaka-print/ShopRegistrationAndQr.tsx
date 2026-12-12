@@ -442,7 +442,7 @@ export default function ShopRegistrationAndQr({
                   Auto-Print Windows Software (.exe) - Cyber Cafe PC Ke Liye
                 </p>
                 <a
-                  href="https://drive.google.com/uc?export=download&id=14RXYCOoDJnPKrcvkGUPE7LAnmtai59xQ"
+                  href="https://github.com/manjudevi187099-jpg/dhamaka-print-releases/releases/latest/download/Dhamaka-Print-Agent-Setup.exe"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white font-black rounded-lg text-xs shadow-sm"
@@ -451,7 +451,7 @@ export default function ShopRegistrationAndQr({
                 </a>
               </div>
               <ol className="text-[11px] text-purple-900/90 space-y-0.5 list-decimal list-inside">
-                <li>Download karke install karein (Google Drive par &ldquo;Download anyway&rdquo; aur Windows popup par &ldquo;More info &rarr; Run anyway&rdquo; dabayein).</li>
+                <li>1-click download karke install karein (Windows popup aaye toh &ldquo;More info &rarr; Run anyway&rdquo; dabayein). Future updates apne aap aate rahenge.</li>
                 <li>App khol kar apna Shop Code (<strong>{foundShop.shop_code}</strong>) aur Printer select karke <strong>Save Settings</strong> dabayein.</li>
                 <li>Bas - ab Dashboard par Payment Verify karte hi printer se turant auto-print nikal jayega.</li>
               </ol>
