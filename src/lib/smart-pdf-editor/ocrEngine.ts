@@ -221,3 +221,61 @@ export async function runOcrOnPdfPages(
     lowConfidenceCount: lowConfCount,
   };
 }
+
+export async function ocrSingleBlockFromPdf(
+  pdfDoc: any,
+  block: ExtractedTextBlock,
+  lang: OcrLang = 'hin+eng'
+): Promise<string> {
+  const { createWorker } = await import('tesseract.js');
+  const renderScale = 3.0;
+  const page = await pdfDoc.getPage(block.pageIndex + 1);
+  const viewport = page.getViewport({ scale: renderScale });
+
+  const fullCanvas = document.createElement('canvas');
+  fullCanvas.width = Math.floor(viewport.width);
+  fullCanvas.height = Math.floor(viewport.height);
+  const fCtx = fullCanvas.getContext('2d');
+  if (!fCtx) return block.text;
+
+  fCtx.fillStyle = '#ffffff';
+  fCtx.fillRect(0, 0, fullCanvas.width, fullCanvas.height);
+  await page.render({ canvasContext: fCtx, viewport }).promise;
+
+  const padX = 10 * renderScale;
+  const padY = 6 * renderScale;
+  const sx = Math.max(0, Math.floor(block.x * renderScale - padX));
+  const sy = Math.max(0, Math.floor(block.y * renderScale - padY));
+  const sw = Math.min(fullCanvas.width - sx, Math.ceil(block.width * renderScale + padX * 2));
+  const sh = Math.min(fullCanvas.height - sy, Math.ceil(block.height * renderScale + padY * 2));
+
+  const cropCanvas = document.createElement('canvas');
+  cropCanvas.width = Math.max(32, sw);
+  cropCanvas.height = Math.max(24, sh);
+  const cCtx = cropCanvas.getContext('2d');
+  if (!cCtx) {
+    fullCanvas.width = 0;
+    return block.text;
+  }
+  cCtx.fillStyle = '#ffffff';
+  cCtx.fillRect(0, 0, cropCanvas.width, cropCanvas.height);
+  cCtx.drawImage(fullCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+  preprocessCanvasForOcr(cropCanvas);
+
+  fullCanvas.width = 0;
+  fullCanvas.height = 0;
+
+  const worker: any = await createWorker(lang, 1);
+  try {
+    const res = await worker.recognize(cropCanvas);
+    const cleaned = String(res?.data?.text || '')
+      .replace(/\r?\n+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return cleaned || block.text;
+  } finally {
+    cropCanvas.width = 0;
+    cropCanvas.height = 0;
+    await worker.terminate().catch(() => {});
+  }
+}

@@ -45,6 +45,7 @@ import {
   convertKrutiDevOrDevLysToUnicode,
   EDITOR_FONT_FAMILIES,
   ensureHindiFontsLoaded,
+  hasBrokenHindiGlyphs,
 } from '../../lib/smart-pdf-editor/hindiFontEngine';
 import type {
   DocumentAnalysis,
@@ -53,7 +54,7 @@ import type {
 } from '../../lib/smart-pdf-editor/types';
 import RichTextEditorModeB, { buildHtmlFromBlocks } from './RichTextEditorModeB';
 import OcrAndExportBar from './OcrAndExportBar';
-import { runOcrOnPdfPages, type OcrLang, type OcrProgressInfo } from '../../lib/smart-pdf-editor/ocrEngine';
+import { ocrSingleBlockFromPdf, runOcrOnPdfPages, type OcrLang, type OcrProgressInfo } from '../../lib/smart-pdf-editor/ocrEngine';
 import {
   exportDocumentAsDocx,
   exportDocumentAsJpeg,
@@ -73,6 +74,7 @@ export default function SmartPdfEditorApp() {
   const [pdfDoc, setPdfDoc] = useState<any>(null);
   const [originalBytes, setOriginalBytes] = useState<Uint8Array | null>(null);
   const [ocrRunning, setOcrRunning] = useState(false);
+  const [fixingBlockOcr, setFixingBlockOcr] = useState(false);
   const [ocrProgress, setOcrProgress] = useState<OcrProgressInfo | null>(null);
   const [lastOcrSummary, setLastOcrSummary] = useState<{
     avgConfidence: number;
@@ -344,6 +346,40 @@ export default function SmartPdfEditorApp() {
       true
     );
     setStatusNotice('Selected block Unicode Hindi mein convert ho gaya.');
+  };
+
+  const handleRepairBlockWithLineOcr = async (target: ExtractedTextBlock) => {
+    if (!pdfDoc || fixingBlockOcr) return;
+    setFixingBlockOcr(true);
+    try {
+      const cleanText = await ocrSingleBlockFromPdf(pdfDoc, target, 'hin+eng');
+      if (cleanText && cleanText !== target.text) {
+        setBlocks((prev) =>
+          prev.map((b) =>
+            b.id === target.id
+              ? {
+                  ...b,
+                  rawText: cleanText,
+                  text: cleanText,
+                  fontFamily: EDITOR_FONT_FAMILIES[0].value,
+                }
+              : b
+          )
+        );
+        setStatusNotice('Hindi conjuncts (box glyphs) clean Unicode mein read ho gaye.');
+      }
+    } catch {
+      // Keep existing text if offline
+    } finally {
+      setFixingBlockOcr(false);
+    }
+  };
+
+  const handleSelectBlock = (blk: ExtractedTextBlock) => {
+    setSelectedBlockId(blk.id);
+    if (!blk.isUserAdded && hasBrokenHindiGlyphs(blk.text)) {
+      void handleRepairBlockWithLineOcr(blk);
+    }
   };
 
   const handleRunOcr = async (pages: number[], lang: OcrLang) => {
@@ -808,17 +844,31 @@ export default function SmartPdfEditorApp() {
                               ? `OCR Block (${selectedBlock.confidence ?? 0}% Conf)`
                               : 'Edit Selected PDF Text'}
                         </p>
-                        <button
-                          type="button"
-                          onClick={handleConvertBlockLegacyHindi}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-black"
-                          title="Convert Kruti Dev / DevLys to Unicode Hindi"
-                        >
-                          <Languages className="w-3 h-3" /> Kruti&rarr;Unicode
-                        </button>
+                        <div className="flex items-center gap-1">
+                          {!selectedBlock.isUserAdded && (
+                            <button
+                              type="button"
+                              disabled={fixingBlockOcr}
+                              onClick={() => void handleRepairBlockWithLineOcr(selectedBlock)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-[10px] font-black disabled:opacity-50"
+                              title="Read broken Hindi box characters from PDF image"
+                            >
+                              {fixingBlockOcr ? 'Reading...' : 'Fix Box Text'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={handleConvertBlockLegacyHindi}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-black"
+                            title="Convert Kruti Dev / DevLys to Unicode Hindi"
+                          >
+                            <Languages className="w-3 h-3" /> Kruti&rarr;Unicode
+                          </button>
+                        </div>
                       </div>
 
                       <textarea
+                        lang="hi"
                         rows={3}
                         disabled={isRestricted && !selectedBlock.isUserAdded}
                         value={selectedBlock.text}
@@ -1002,7 +1052,7 @@ export default function SmartPdfEditorApp() {
                             return (
                               <div
                                 key={b.id}
-                                onClick={() => setSelectedBlockId(b.id)}
+                                onClick={() => handleSelectBlock(b)}
                                 style={{
                                   left: `${b.x * zoom}px`,
                                   top: `${b.y * zoom}px`,

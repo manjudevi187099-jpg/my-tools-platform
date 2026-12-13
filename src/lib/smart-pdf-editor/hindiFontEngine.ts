@@ -187,3 +187,25 @@ export function looksLikeKrutiOrDevLysText(text: string): boolean {
   );
   return (tokens?.length || 0) >= 2;
 }
+
+export function hasBrokenHindiGlyphs(text: string): boolean {
+  return /[\uFFFD\u0000\uE000-\uF8FF]/.test(text || '');
+}
+
+export function repairExtractedHindiText(input: string): string {
+  if (!input) return input;
+  let text = input.replace(/\u0000/g, '');
+  if (/[\u0900-\u097F]/.test(text)) {
+    // Move visual-order chhoti 'i' (\u093f) placed before a consonant cluster to logical order
+    text = text.replace(
+      /(^|[^\u0915-\u0939\u0958-\u095F\u093c])\u093f([\u0915-\u0939\u0958-\u095F]\u093c?(?:\u094d[\u0915-\u0939\u0958-\u095F]\u093c?)*)/g,
+      '$1$2\u093f'
+    );
+    // Fix common visual 'pari/sari/kari/hari' prefixes
+    text = text.replace(
+      /([\u0915\u092a\u0938\u0939])\u093f\u0930([\u0915-\u0939])/g,
+      '$1\u0930\u093f$2'
+    );
+  }
+  return text;
+}

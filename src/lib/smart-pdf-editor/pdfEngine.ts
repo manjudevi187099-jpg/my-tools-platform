@@ -1,4 +1,4 @@
-import { convertKrutiDevOrDevLysToUnicode, looksLikeKrutiOrDevLysText } from './hindiFontEngine';
+import { convertKrutiDevOrDevLysToUnicode, looksLikeKrutiOrDevLysText, repairExtractedHindiText } from './hindiFontEngine';
 import type {
   CorrectionGuidance,
   DocumentAnalysis,
@@ -218,6 +218,7 @@ export async function analyzeAndExtractPdf(
     if (isScanned) scannedPages.push(p);
 
     for (const blk of merged) {
+      blk.text = repairExtractedHindiText(blk.text);
       if (blk.isLegacyHindi || looksLikeKrutiOrDevLysText(blk.rawText)) {
         blk.isLegacyHindi = true;
         if (!blk.legacyEncoding) blk.legacyEncoding = 'krutidev';
