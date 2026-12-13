@@ -1,0 +1,1055 @@
+'use client';
+
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
+import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  AlertTriangle,
+  ArrowLeft,
+  Bold,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Eye,
+  FileSearch,
+  FileText,
+  Italic,
+  Languages,
+  Layers,
+  Loader2,
+  Plus,
+  Redo2,
+  RotateCcw,
+  RotateCw,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+  Underline,
+  Undo2,
+  Upload,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import {
+  analyzeAndExtractPdf,
+  loadPdfDocument,
+  renderPdfPageToCanvas,
+  sampleBgColorFromCanvas,
+  validatePdfFile,
+} from '../../lib/smart-pdf-editor/pdfEngine';
+import {
+  convertKrutiDevOrDevLysToUnicode,
+  EDITOR_FONT_FAMILIES,
+  ensureHindiFontsLoaded,
+} from '../../lib/smart-pdf-editor/hindiFontEngine';
+import type {
+  DocumentAnalysis,
+  EditorMode,
+  ExtractedTextBlock,
+} from '../../lib/smart-pdf-editor/types';
+import RichTextEditorModeB, { buildHtmlFromBlocks } from './RichTextEditorModeB';
+import OcrAndExportBar from './OcrAndExportBar';
+import { runOcrOnPdfPages, type OcrLang, type OcrProgressInfo } from '../../lib/smart-pdf-editor/ocrEngine';
+import {
+  exportDocumentAsDocx,
+  exportDocumentAsJpeg,
+  exportDocumentAsPdf,
+} from '../../lib/smart-pdf-editor/exportEngine';
+
+const ENCODING_LABELS: Record<DocumentAnalysis['detectedEncoding'], string> = {
+  'unicode-hindi': 'Unicode Hindi (Mangal / Noto)',
+  krutidev: 'Kruti Dev 010 (Legacy Hindi)',
+  devlys: 'DevLys (Legacy Hindi)',
+  english: 'English / Latin Text',
+  'mixed-hindi-english': 'Hindi + English Mixed (Unicode)',
+  'scanned-image': 'Scanned / Image PDF (OCR Needed)',
+};
+
+export default function SmartPdfEditorApp() {
+  const [pdfDoc, setPdfDoc] = useState<any>(null);
+  const [originalBytes, setOriginalBytes] = useState<Uint8Array | null>(null);
+  const [ocrRunning, setOcrRunning] = useState(false);
+  const [ocrProgress, setOcrProgress] = useState<OcrProgressInfo | null>(null);
+  const [lastOcrSummary, setLastOcrSummary] = useState<{
+    avgConfidence: number;
+    lineCount: number;
+    lowConfidenceCount: number;
+  } | null>(null);
+  const [exportingType, setExportingType] = useState<'pdf' | 'jpeg' | 'docx' | null>(null);
+  const [analysis, setAnalysis] = useState<DocumentAnalysis | null>(null);
+  const [blocks, setBlocks] = useState<ExtractedTextBlock[]>([]);
+  const [history, setHistory] = useState<ExtractedTextBlock[][]>([]);
+  const [historyIdx, setHistoryIdx] = useState(-1);
+  const [richHtml, setRichHtml] = useState('<p></p>');
+
+  const [mode, setMode] = useState<EditorMode>('layout');
+  const [currentPage, setCurrentPage] = useState(0);
+  const [zoom, setZoom] = useState(1.1);
+  const [rotations, setRotations] = useState<Record<number, number>>({});
+  const [showTextBoxes, setShowTextBoxes] = useState(true);
+  const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
+
+  const [showFindBar, setShowFindBar] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [replaceQuery, setReplaceQuery] = useState('');
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [loadingMsg, setLoadingMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [showMobileInfo, setShowMobileInfo] = useState(false);
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const isRestricted = Boolean(analysis?.isRestrictedCredential);
+  const currentRotation = rotations[currentPage] || 0;
+
+  const pageBlocks = useMemo(
+    () => blocks.filter((b) => b.pageIndex === currentPage),
+    [blocks, currentPage]
+  );
+  const selectedBlock = useMemo(
+    () => pageBlocks.find((b) => b.id === selectedBlockId) || null,
+    [pageBlocks, selectedBlockId]
+  );
+
+  useEffect(() => {
+    ensureHindiFontsLoaded();
+    if (typeof window !== 'undefined' && window.innerWidth < 640) {
+      setZoom(0.62);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!pdfDoc || mode !== 'layout' || !canvasRef.current) return;
+    let cancelled = false;
+    renderPdfPageToCanvas(pdfDoc, currentPage, canvasRef.current, zoom, currentRotation).catch(
+      (err) => {
+        if (!cancelled) setErrorMsg(err?.message || 'Page render error.');
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfDoc, currentPage, zoom, currentRotation, mode]);
+
+  useEffect(() => {
+    return () => {
+      if (pdfDoc && typeof pdfDoc.destroy === 'function') {
+        pdfDoc.destroy().catch(() => {});
+      }
+    };
+  }, [pdfDoc]);
+
+  const commitBlocks = (next: ExtractedTextBlock[]) => {
+    setBlocks(next);
+    setHistory((prev) => {
+      const sliced = prev.slice(0, historyIdx + 1);
+      const updated = [...sliced, next].slice(-30);
+      setHistoryIdx(updated.length - 1);
+      return updated;
+    });
+  };
+
+  const handleUndo = () => {
+    if (historyIdx <= 0) return;
+    const prevIdx = historyIdx - 1;
+    setHistoryIdx(prevIdx);
+    setBlocks(history[prevIdx]);
+  };
+
+  const handleRedo = () => {
+    if (historyIdx >= history.length - 1) return;
+    const nextIdx = historyIdx + 1;
+    setHistoryIdx(nextIdx);
+    setBlocks(history[nextIdx]);
+  };
+
+  const handleClearDocument = () => {
+    if (pdfDoc && typeof pdfDoc.destroy === 'function') {
+      pdfDoc.destroy().catch(() => {});
+    }
+    setPdfDoc(null);
+    setOriginalBytes(null);
+    setLastOcrSummary(null);
+    setOcrProgress(null);
+    setAnalysis(null);
+    setBlocks([]);
+    setHistory([]);
+    setHistoryIdx(-1);
+    setRichHtml('<p></p>');
+    setCurrentPage(0);
+    setRotations({});
+    setSelectedBlockId(null);
+    setErrorMsg(null);
+    setStatusNotice(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleFileSelected = async (file?: File) => {
+    if (!file) return;
+    setErrorMsg(null);
+    setStatusNotice(null);
+    setLoadingMsg('PDF validate aur analyze ho rahi hai...');
+
+    try {
+      const check = await validatePdfFile(file);
+      if (!check.valid || !check.bytes) {
+        setErrorMsg(check.error || 'Invalid PDF file.');
+        setLoadingMsg(null);
+        return;
+      }
+
+      const doc = await loadPdfDocument(check.bytes);
+      setLoadingMsg(`Total ${doc.numPages} page(s) ke fonts aur text blocks scan ho rahe hain...`);
+      const { analysis: report, blocks: extracted } = await analyzeAndExtractPdf(
+        doc,
+        file.name,
+        file.size
+      );
+
+      if (pdfDoc && typeof pdfDoc.destroy === 'function') {
+        pdfDoc.destroy().catch(() => {});
+      }
+      setPdfDoc(doc);
+      setOriginalBytes(check.bytes.slice());
+      setLastOcrSummary(null);
+      setAnalysis(report);
+      setBlocks(extracted);
+      setHistory([extracted]);
+      setHistoryIdx(0);
+      setRichHtml(buildHtmlFromBlocks(extracted, report.pageCount));
+      setCurrentPage(0);
+      setRotations({});
+      setSelectedBlockId(null);
+      setMode('layout');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'PDF analyze nahi ho saki.');
+    } finally {
+      setLoadingMsg(null);
+    }
+  };
+
+  const updateSelectedBlock = (
+    patch: Partial<ExtractedTextBlock>,
+    recordHistory = true
+  ) => {
+    if (!selectedBlock) return;
+    if (isRestricted && !selectedBlock.isUserAdded) {
+      setErrorMsg('Official government credential ka original text alter karna restricted hai.');
+      return;
+    }
+    const bgSample =
+      !selectedBlock.edited && !selectedBlock.isUserAdded
+        ? sampleBgColorFromCanvas(canvasRef.current, selectedBlock.x, selectedBlock.y, zoom)
+        : selectedBlock.bgColor;
+
+    const next = blocks.map((b) =>
+      b.id === selectedBlock.id
+        ? { ...b, bgColor: bgSample, ...patch, edited: true }
+        : b
+    );
+    if (recordHistory) commitBlocks(next);
+    else setBlocks(next);
+  };
+
+  const handleAddTextBox = () => {
+    if (!analysis) return;
+    const newId = `user-p${currentPage + 1}-${Date.now()}`;
+    const newBlock: ExtractedTextBlock = {
+      id: newId,
+      pageIndex: currentPage,
+      rawText: '',
+      text: isRestricted ? 'Annotation Note' : 'Naya Text Yahan Likhein',
+      x: 60,
+      y: 80 + (pageBlocks.filter((b) => b.isUserAdded).length % 6) * 32,
+      width: 220,
+      height: 28,
+      fontSize: 14,
+      fontName: 'Noto Sans Devanagari',
+      fontFamily: EDITOR_FONT_FAMILIES[0].value,
+      color: isRestricted ? '#b45309' : '#111827',
+      bgColor: isRestricted ? '#fef3c7' : '#ffffff',
+      bold: false,
+      italic: false,
+      underline: false,
+      align: 'left',
+      isLegacyHindi: false,
+      edited: true,
+      isUserAdded: true,
+      source: 'user',
+    };
+    commitBlocks([...blocks, newBlock]);
+    setSelectedBlockId(newId);
+    setShowTextBoxes(true);
+  };
+
+  const handleDeleteSelectedBlock = () => {
+    if (!selectedBlock) return;
+    if (isRestricted && !selectedBlock.isUserAdded) {
+      setErrorMsg('Official credential ke original blocks delete nahi kiye ja sakte.');
+      return;
+    }
+    if (selectedBlock.isUserAdded) {
+      commitBlocks(blocks.filter((b) => b.id !== selectedBlock.id));
+    } else {
+      // Mask original text cleanly with background color
+      updateSelectedBlock({ text: '' }, true);
+    }
+    setSelectedBlockId(null);
+  };
+
+  const handleFindReplaceLayout = () => {
+    if (!findQuery.trim()) return;
+    if (isRestricted) {
+      setErrorMsg('Official government credential par bulk text replace restricted hai.');
+      return;
+    }
+    const escaped = findQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(escaped, 'gi');
+    let count = 0;
+    const next = blocks.map((b) => {
+      const m = b.text.match(regex);
+      if (!m) return b;
+      count += m.length;
+      return {
+        ...b,
+        text: b.text.replace(regex, replaceQuery),
+        edited: true,
+        fontFamily: /[\u0900-\u097F]/.test(replaceQuery)
+          ? EDITOR_FONT_FAMILIES[0].value
+          : b.fontFamily,
+      };
+    });
+    if (count > 0) {
+      commitBlocks(next);
+      setStatusNotice(`Poore PDF mein ${count} jagah text replace ho gaya.`);
+    } else {
+      setStatusNotice('Koi matching text nahi mila.');
+    }
+  };
+
+  const handleConvertBlockLegacyHindi = () => {
+    if (!selectedBlock) return;
+    const converted = convertKrutiDevOrDevLysToUnicode(selectedBlock.rawText || selectedBlock.text);
+    updateSelectedBlock(
+      {
+        text: converted,
+        isLegacyHindi: true,
+        fontFamily: EDITOR_FONT_FAMILIES[0].value,
+      },
+      true
+    );
+    setStatusNotice('Selected block Unicode Hindi mein convert ho gaya.');
+  };
+
+  const handleRunOcr = async (pages: number[], lang: OcrLang) => {
+    if (!pdfDoc || !analysis || pages.length === 0) return;
+    if (isRestricted) {
+      setErrorMsg('Official government credential par OCR editing restricted hai.');
+      return;
+    }
+    setErrorMsg(null);
+    setStatusNotice(null);
+    setOcrRunning(true);
+    setOcrProgress({ pageNumber: 1, totalPages: pages.length, status: 'OCR model load ho raha hai...', progress: 5 });
+
+    try {
+      const res = await runOcrOnPdfPages(pdfDoc, pages, lang, (info) => setOcrProgress(info));
+      const targetSet = new Set(pages);
+      const kept = blocks.filter((b) => !targetSet.has(b.pageIndex));
+      const merged = [...kept, ...res.blocks];
+
+      commitBlocks(merged);
+      setRichHtml(buildHtmlFromBlocks(merged, analysis.pageCount));
+      setLastOcrSummary({
+        avgConfidence: res.avgConfidence,
+        lineCount: res.lineCount,
+        lowConfidenceCount: res.lowConfidenceCount,
+      });
+      setShowTextBoxes(true);
+      setStatusNotice(
+        `OCR complete: ${res.lineCount} lines extract hui (Avg Confidence: ${res.avgConfidence}%). Kisi bhi box par click karke text sudharein.`
+      );
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'OCR process fail ho gaya. Internet connection check karke dobara try karein.');
+    } finally {
+      setOcrRunning(false);
+    }
+  };
+
+  const handleExport = async (format: 'pdf' | 'jpeg' | 'docx', pageIndices: number[]) => {
+    if (!pdfDoc || !analysis) return;
+    setErrorMsg(null);
+    setExportingType(format);
+    try {
+      if (format === 'pdf') {
+        await exportDocumentAsPdf({
+          mode,
+          originalBytes,
+          pdfDoc,
+          blocks,
+          rotations,
+          pageIndices,
+          richHtml,
+          fileName: analysis.fileName,
+        });
+        setStatusNotice('Edited PDF successfully download ho gayi.');
+      } else if (format === 'jpeg') {
+        await exportDocumentAsJpeg({
+          mode,
+          pdfDoc,
+          blocks,
+          rotations,
+          pageIndices,
+          richHtml,
+          fileName: analysis.fileName,
+        });
+        setStatusNotice(
+          pageIndices.length > 1
+            ? `${pageIndices.length} pages ki High-DPI JPEG ZIP download ho gayi.`
+            : 'High-DPI JPEG image download ho gayi.'
+        );
+      } else {
+        await exportDocumentAsDocx({
+          mode,
+          richHtml,
+          blocks,
+          pageIndices,
+          fileName: analysis.fileName,
+        });
+        setStatusNotice('Editable Word (.docx) document download ho gaya.');
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || `${format.toUpperCase()} export nahi ho saka.`);
+    } finally {
+      setExportingType(null);
+    }
+  };
+
+  const rotateCurrentPage = (delta: number) => {
+    setRotations((prev) => ({
+      ...prev,
+      [currentPage]: (((prev[currentPage] || 0) + delta) % 360 + 360) % 360,
+    }));
+  };
+
+  const formatSize = (bytes: number) =>
+    bytes < 1024 * 1024
+      ? `${(bytes / 1024).toFixed(1)} KB`
+      : `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+
+  const editedCount = useMemo(
+    () => blocks.filter((b) => b.edited || b.isUserAdded).length,
+    [blocks]
+  );
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      {/* Top Bar */}
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 px-4 py-3">
+        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <Link
+              href="/"
+              className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700"
+              title="Back to DhamakaTools"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </Link>
+            <div>
+              <h1 className="text-base sm:text-lg font-black tracking-tight text-slate-900 flex items-center gap-2">
+                DHAMAKA SMART PDF EDITOR
+                <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-purple-100 text-purple-700">
+                  HINDI + ENG
+                </span>
+              </h1>
+              <p className="text-[11px] font-medium text-slate-500">
+                Original Layout Editing &bull; Kruti Dev / DevLys / Unicode &bull; Word-Like Editor
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-full">
+              <ShieldCheck className="w-3.5 h-3.5" /> Private Browser Processing
+            </span>
+            {analysis && (
+              <button
+                type="button"
+                onClick={handleClearDocument}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-black"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Close &amp; Clear
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-7xl mx-auto p-3 sm:p-4 space-y-4">
+        {errorMsg && (
+          <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-800 text-xs sm:text-sm font-bold flex items-center justify-between gap-2">
+            <span className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              {errorMsg}
+            </span>
+            <button type="button" onClick={() => setErrorMsg(null)} className="text-xs underline">
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {statusNotice && (
+          <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-bold flex items-center justify-between">
+            <span>{statusNotice}</span>
+            <button type="button" onClick={() => setStatusNotice(null)} className="underline">
+              OK
+            </button>
+          </div>
+        )}
+
+        {loadingMsg && (
+          <div className="p-8 rounded-3xl bg-white border border-slate-200 text-center space-y-3 shadow-sm">
+            <Loader2 className="w-9 h-9 text-purple-600 animate-spin mx-auto" />
+            <p className="text-sm font-black text-slate-800">{loadingMsg}</p>
+          </div>
+        )}
+
+        {/* Upload Dropzone */}
+        {!analysis && !loadingMsg && (
+          <div className="max-w-2xl mx-auto mt-6">
+            <div
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                handleFileSelected(e.dataTransfer.files?.[0]);
+              }}
+              onClick={() => fileInputRef.current?.click()}
+              className="cursor-pointer bg-white border-2 border-dashed border-purple-300 hover:border-purple-600 rounded-3xl p-8 sm:p-12 text-center shadow-sm hover:shadow-md transition-all space-y-4"
+            >
+              <div className="w-16 h-16 rounded-2xl bg-purple-100 text-purple-700 flex items-center justify-center mx-auto">
+                <Upload className="w-8 h-8" />
+              </div>
+              <div>
+                <h2 className="text-xl sm:text-2xl font-black text-slate-900">
+                  PDF Upload Karein (Hindi / English / Scanned)
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-500 mt-1.5 max-w-md mx-auto">
+                  Upload karte hi Kruti Dev, DevLys, Unicode aur Scanned pages auto-detect honge.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="px-6 py-3.5 rounded-2xl bg-purple-600 hover:bg-purple-700 text-white text-sm font-black shadow-md"
+              >
+                Select PDF File (Max 30 MB)
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/pdf,.pdf"
+                className="hidden"
+                onChange={(e) => handleFileSelected(e.target.files?.[0])}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Active Editor Workspace */}
+        {analysis && !loadingMsg && (
+          <>
+            {analysis.isRestrictedCredential && analysis.correctionGuidance && (
+              <div className="p-4 rounded-2xl bg-amber-50 border-2 border-amber-300 text-amber-950 space-y-1.5">
+                <div className="flex items-center gap-2 font-black text-sm">
+                  <ShieldAlert className="w-5 h-5 text-amber-700 shrink-0" />
+                  Official Credential Protected: {analysis.correctionGuidance.category}
+                </div>
+                <p className="text-xs font-medium leading-relaxed">
+                  {analysis.correctionGuidance.note}
+                </p>
+                <a
+                  href={analysis.correctionGuidance.portalUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-block mt-1 text-xs font-black text-purple-700 underline"
+                >
+                  Open {analysis.correctionGuidance.portalName} &rarr;
+                </a>
+              </div>
+            )}
+
+            {/* Mode Switcher + Main Toolbar */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-3 shadow-sm space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex p-1 rounded-xl bg-slate-100 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setMode('layout')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-black ${
+                      mode === 'layout' ? 'bg-purple-600 text-white shadow-sm' : 'text-slate-600'
+                    }`}
+                  >
+                    <Layers className="w-3.5 h-3.5" /> Mode A: Original Layout
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMode('full-text')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-black ${
+                      mode === 'full-text' ? 'bg-purple-600 text-white shadow-sm' : 'text-slate-600'
+                    }`}
+                  >
+                    <FileText className="w-3.5 h-3.5" /> Mode B: Full Text Editor
+                  </button>
+                </div>
+
+                {/* Page Navigation */}
+                {mode === 'layout' && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={currentPage === 0}
+                      onClick={() => {
+                        setCurrentPage((p) => Math.max(0, p - 1));
+                        setSelectedBlockId(null);
+                      }}
+                      className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 disabled:opacity-40"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                    <span className="text-xs font-black px-2">
+                      Page {currentPage + 1} / {analysis.pageCount}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={currentPage >= analysis.pageCount - 1}
+                      onClick={() => {
+                        setCurrentPage((p) => Math.min(analysis.pageCount - 1, p + 1));
+                        setSelectedBlockId(null);
+                      }}
+                      className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 disabled:opacity-40"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Mode A Full Editing Toolbar */}
+              {mode === 'layout' && (
+                <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleUndo}
+                    disabled={historyIdx <= 0}
+                    className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 disabled:opacity-40"
+                    title="Undo"
+                  >
+                    <Undo2 className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRedo}
+                    disabled={historyIdx >= history.length - 1}
+                    className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200 disabled:opacity-40"
+                    title="Redo"
+                  >
+                    <Redo2 className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleAddTextBox}
+                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-black"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> {isRestricted ? 'Add Note' : 'Add Text Box'}
+                  </button>
+
+                  {selectedBlock && (
+                    <button
+                      type="button"
+                      onClick={handleDeleteSelectedBlock}
+                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-black"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Delete Box
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setShowFindBar((v) => !v)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-lg text-xs font-black ${
+                      showFindBar ? 'bg-purple-100 text-purple-800' : 'bg-slate-100 text-slate-700'
+                    }`}
+                  >
+                    <Search className="w-3.5 h-3.5" /> Find/Replace
+                  </button>
+
+                  <div className="flex items-center gap-1 ml-auto">
+                    <button
+                      type="button"
+                      onClick={() => setZoom((z) => Math.max(0.4, Number((z - 0.15).toFixed(2))))}
+                      className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200"
+                      title="Zoom Out"
+                    >
+                      <ZoomOut className="w-4 h-4" />
+                    </button>
+                    <span className="text-xs font-black min-w-[44px] text-center">
+                      {Math.round(zoom * 100)}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setZoom((z) => Math.min(2.5, Number((z + 0.15).toFixed(2))))}
+                      className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200"
+                      title="Zoom In"
+                    >
+                      <ZoomIn className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => rotateCurrentPage(-90)}
+                      className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200"
+                      title="Rotate Left"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => rotateCurrentPage(90)}
+                      className="p-2 rounded-lg bg-slate-100 hover:bg-slate-200"
+                      title="Rotate Right"
+                    >
+                      <RotateCw className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowTextBoxes((v) => !v)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-lg text-xs font-black border ${
+                        showTextBoxes
+                          ? 'bg-purple-50 text-purple-700 border-purple-300'
+                          : 'bg-slate-100 text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      <Eye className="w-3.5 h-3.5" /> {showTextBoxes ? 'Boxes ON' : 'Boxes OFF'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Find & Replace Bar for Mode A */}
+              {mode === 'layout' && showFindBar && (
+                <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={findQuery}
+                    onChange={(e) => setFindQuery(e.target.value)}
+                    placeholder="Find text (Hindi/English)..."
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold flex-1 min-w-[140px]"
+                  />
+                  <input
+                    type="text"
+                    value={replaceQuery}
+                    onChange={(e) => setReplaceQuery(e.target.value)}
+                    placeholder="Replace with..."
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold flex-1 min-w-[140px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleFindReplaceLayout}
+                    className="px-3.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-black"
+                  >
+                    Replace All
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* OCR & Export Controls */}
+            <OcrAndExportBar
+              totalPages={analysis.pageCount}
+              currentPage={currentPage}
+              scannedPages={analysis.scannedPages}
+              isRestricted={isRestricted}
+              ocrRunning={ocrRunning}
+              ocrProgress={ocrProgress}
+              lastOcrSummary={lastOcrSummary}
+              exportingType={exportingType}
+              onRunOcr={handleRunOcr}
+              onExport={handleExport}
+            />
+
+            {/* Mobile Analysis Toggle */}
+            <button
+              type="button"
+              onClick={() => setShowMobileInfo((v) => !v)}
+              className="lg:hidden w-full flex items-center justify-between px-4 py-3 rounded-2xl bg-white border border-slate-200 text-xs font-black"
+            >
+              <span className="flex items-center gap-2">
+                <FileSearch className="w-4 h-4 text-purple-600" />
+                Document Info &amp; Selected Text ({editedCount} edits)
+              </span>
+              {showMobileInfo ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </button>
+
+            {mode === 'layout' ? (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                {/* Left Panel: Selected Block Editor + Document Analysis */}
+                <aside className={`${showMobileInfo || selectedBlock ? 'block' : 'hidden'} lg:block lg:col-span-4 space-y-4`}>
+                  {selectedBlock ? (
+                    <div className="bg-white border-2 border-purple-300 rounded-2xl p-4 space-y-3 shadow-sm">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-black text-purple-700 uppercase">
+                          {selectedBlock.isUserAdded
+                            ? 'Custom Text Box'
+                            : selectedBlock.source === 'ocr'
+                              ? `OCR Block (${selectedBlock.confidence ?? 0}% Conf)`
+                              : 'Edit Selected PDF Text'}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={handleConvertBlockLegacyHindi}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-black"
+                          title="Convert Kruti Dev / DevLys to Unicode Hindi"
+                        >
+                          <Languages className="w-3 h-3" /> Kruti&rarr;Unicode
+                        </button>
+                      </div>
+
+                      <textarea
+                        rows={3}
+                        disabled={isRestricted && !selectedBlock.isUserAdded}
+                        value={selectedBlock.text}
+                        onChange={(e) => updateSelectedBlock({ text: e.target.value }, false)}
+                        onBlur={() => commitBlocks(blocks)}
+                        style={{ fontFamily: selectedBlock.fontFamily }}
+                        className="w-full p-2.5 rounded-xl border border-slate-300 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-purple-500 disabled:bg-slate-100"
+                        placeholder="Hindi ya English text likhein..."
+                      />
+
+                      {/* Styling Controls */}
+                      <div className="grid grid-cols-2 gap-2">
+                        <select
+                          value={selectedBlock.fontFamily}
+                          onChange={(e) => updateSelectedBlock({ fontFamily: e.target.value })}
+                          className="col-span-2 px-2.5 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white"
+                        >
+                          {EDITOR_FONT_FAMILIES.map((f) => (
+                            <option key={f.label} value={f.value}>
+                              {f.label}
+                            </option>
+                          ))}
+                        </select>
+
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-1">Font Size</label>
+                          <input
+                            type="number"
+                            min={6}
+                            max={72}
+                            value={selectedBlock.fontSize}
+                            onChange={(e) =>
+                              updateSelectedBlock({ fontSize: Math.max(6, Number(e.target.value) || 12) })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-bold"
+                          />
+                        </div>
+
+                        <div className="flex items-end gap-2">
+                          <div className="flex-1">
+                            <label className="block text-[10px] font-bold text-slate-500 mb-1">Text</label>
+                            <input
+                              type="color"
+                              value={selectedBlock.color}
+                              onChange={(e) => updateSelectedBlock({ color: e.target.value })}
+                              className="w-full h-8 rounded-lg border border-slate-300 cursor-pointer p-0.5"
+                            />
+                          </div>
+                          <div className="flex-1">
+                            <label className="block text-[10px] font-bold text-slate-500 mb-1">Mask BG</label>
+                            <input
+                              type="color"
+                              value={selectedBlock.bgColor}
+                              onChange={(e) => updateSelectedBlock({ bgColor: e.target.value })}
+                              className="w-full h-8 rounded-lg border border-slate-300 cursor-pointer p-0.5"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Bold / Italic / Underline / Align */}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => updateSelectedBlock({ bold: !selectedBlock.bold })}
+                          className={`p-2 rounded-lg ${selectedBlock.bold ? 'bg-purple-600 text-white' : 'bg-slate-100'}`}
+                        >
+                          <Bold className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateSelectedBlock({ italic: !selectedBlock.italic })}
+                          className={`p-2 rounded-lg ${selectedBlock.italic ? 'bg-purple-600 text-white' : 'bg-slate-100'}`}
+                        >
+                          <Italic className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateSelectedBlock({ underline: !selectedBlock.underline })}
+                          className={`p-2 rounded-lg ${selectedBlock.underline ? 'bg-purple-600 text-white' : 'bg-slate-100'}`}
+                        >
+                          <Underline className="w-3.5 h-3.5" />
+                        </button>
+                        <div className="w-px h-5 bg-slate-200 mx-0.5" />
+                        {(['left', 'center', 'right'] as const).map((al) => (
+                          <button
+                            key={al}
+                            type="button"
+                            onClick={() => updateSelectedBlock({ align: al })}
+                            className={`p-2 rounded-lg ${selectedBlock.align === al ? 'bg-purple-600 text-white' : 'bg-slate-100'}`}
+                          >
+                            {al === 'left' ? (
+                              <AlignLeft className="w-3.5 h-3.5" />
+                            ) : al === 'center' ? (
+                              <AlignCenter className="w-3.5 h-3.5" />
+                            ) : (
+                              <AlignRight className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Fine Position & Width */}
+                      <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100">
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500">X Pos</label>
+                          <input
+                            type="number"
+                            value={Math.round(selectedBlock.x)}
+                            onChange={(e) => updateSelectedBlock({ x: Number(e.target.value) || 0 })}
+                            className="w-full px-2 py-1 rounded-lg border border-slate-300 text-xs font-bold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500">Y Pos</label>
+                          <input
+                            type="number"
+                            value={Math.round(selectedBlock.y)}
+                            onChange={(e) => updateSelectedBlock({ y: Number(e.target.value) || 0 })}
+                            className="w-full px-2 py-1 rounded-lg border border-slate-300 text-xs font-bold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500">Width</label>
+                          <input
+                            type="number"
+                            min={20}
+                            value={Math.round(selectedBlock.width)}
+                            onChange={(e) => updateSelectedBlock({ width: Math.max(20, Number(e.target.value) || 50) })}
+                            className="w-full px-2 py-1 rounded-lg border border-slate-300 text-xs font-bold"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-4 rounded-2xl bg-purple-50 border border-purple-200 text-xs font-bold text-purple-900">
+                      PDF par kisi bhi blue text box par click karein — turant Hindi/English mein edit kar sakte hain, ya upar se &ldquo;Add Text Box&rdquo; dabayein.
+                    </div>
+                  )}
+
+                  {/* Document Analysis Summary */}
+                  <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-2.5 shadow-sm text-xs">
+                    <h2 className="text-[11px] font-black uppercase tracking-wider text-slate-500">
+                      Document Analysis
+                    </h2>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-500">File</span>
+                      <span className="font-bold truncate max-w-[190px]">{analysis.fileName}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Size / Pages</span>
+                      <span className="font-bold">{formatSize(analysis.fileSizeBytes)} &bull; {analysis.pageCount} Pg</span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-500">Encoding</span>
+                      <span className="font-black text-purple-700 text-right">{ENCODING_LABELS[analysis.detectedEncoding]}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Modified Blocks</span>
+                      <span className="font-black text-emerald-700">{editedCount}</span>
+                    </div>
+                    {analysis.warnings.map((w, i) => (
+                      <div key={i} className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900">
+                        {w}
+                      </div>
+                    ))}
+                  </div>
+                </aside>
+
+                {/* Interactive Mode A PDF Canvas */}
+                <section className="lg:col-span-8">
+                  <div className="bg-slate-200/80 border border-slate-300 rounded-2xl p-3 sm:p-5 overflow-auto min-h-[540px] flex justify-center">
+                    <div className="relative inline-block bg-white shadow-lg">
+                      <canvas ref={canvasRef} className="block" />
+                      {currentRotation === 0 && (
+                        <div className="absolute inset-0">
+                          {pageBlocks.map((b) => {
+                            const isSelected = selectedBlockId === b.id;
+                            const showLiveOverlay = b.edited || b.isUserAdded;
+                            if (!showTextBoxes && !showLiveOverlay) return null;
+                            return (
+                              <div
+                                key={b.id}
+                                onClick={() => setSelectedBlockId(b.id)}
+                                style={{
+                                  left: `${b.x * zoom}px`,
+                                  top: `${b.y * zoom}px`,
+                                  minWidth: `${b.width * zoom}px`,
+                                  minHeight: `${b.height * zoom}px`,
+                                  backgroundColor: showLiveOverlay ? b.bgColor : 'transparent',
+                                  color: b.color,
+                                  fontFamily: b.fontFamily,
+                                  fontSize: `${b.fontSize * zoom}px`,
+                                  fontWeight: b.bold ? 700 : 400,
+                                  fontStyle: b.italic ? 'italic' : 'normal',
+                                  textDecoration: b.underline ? 'underline' : 'none',
+                                  textAlign: b.align,
+                                  lineHeight: 1.2,
+                                }}
+                                className={`absolute cursor-pointer px-0.5 rounded-sm whitespace-pre-wrap select-none transition-shadow ${
+                                  isSelected
+                                    ? 'ring-2 ring-purple-600 z-20'
+                                    : showTextBoxes
+                                      ? (b.source === 'ocr' && (b.confidence ?? 100) < 75 ? 'border border-dashed border-amber-500 bg-amber-400/10 hover:border-purple-500 z-10' : 'border border-dashed border-sky-400/70 hover:border-purple-500 z-10')
+                                      : 'z-10'
+                                }`}
+                              >
+                                {showLiveOverlay ? b.text : ''}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </section>
+              </div>
+            ) : (
+              <RichTextEditorModeB
+                html={richHtml}
+                onChange={setRichHtml}
+                onSyncFromPdf={() => {
+                  setRichHtml(buildHtmlFromBlocks(blocks, analysis.pageCount));
+                  setStatusNotice('PDF ke latest blocks se Mode B document sync ho gaya.');
+                }}
+                readOnly={isRestricted}
+              />
+            )}
+          </>
+        )}
+      </main>
+    </div>
+  );
+}
