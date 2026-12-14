@@ -161,9 +161,9 @@ export async function analyzeAndExtractPdf(
       const tx = pdfjs.Util.transform(viewport.transform, item.transform);
       const fontSize = Math.max(6, Math.round(Math.hypot(tx[0], tx[1]) || Math.abs(item.height) || 12));
       const x = Math.max(0, tx[4]);
-      const y = Math.max(0, tx[5] - fontSize * 0.85);
+      const y = Math.max(0, tx[5] - fontSize * 0.96);
       const width = Math.max(item.width || fontSize * str.length * 0.5, 10);
-      const height = Math.max(fontSize * 1.25, 12);
+      const height = Math.max(fontSize * 1.28, 12);
 
       rawItems.push({
         id: `p${p}-b${idx++}`,
