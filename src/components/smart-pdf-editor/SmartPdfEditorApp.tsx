@@ -803,6 +803,26 @@ export default function SmartPdfEditorApp() {
               )}
             </div>
 
+            {/* Broken Subset Hindi Font Auto-Alert */}
+            {!isRestricted && pageBlocks.some((b) => !b.isUserAdded && hasBrokenHindiGlyphs(b.text)) && (
+              <div className="p-3.5 rounded-2xl bg-indigo-50 border-2 border-indigo-300 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs text-indigo-950">
+                  <p className="font-black">Broken Hindi PDF Font Detected (Box Glyphs)</p>
+                  <p className="text-[11px] font-medium">
+                    Is PDF ke Hindi conjuncts (ksha, tra, dra) subset font mein locked hain. 1 click mein poora page shuddh Unicode Hindi banayein:
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={ocrRunning}
+                  onClick={() => void handleRunOcr([currentPage], 'hin+eng')}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-sm disabled:opacity-50"
+                >
+                  {ocrRunning ? 'Fixing Page...' : `Fix Full Page ${currentPage + 1} Hindi (OCR)`}
+                </button>
+              </div>
+            )}
+
             {/* OCR & Export Controls */}
             <OcrAndExportBar
               totalPages={analysis.pageCount}

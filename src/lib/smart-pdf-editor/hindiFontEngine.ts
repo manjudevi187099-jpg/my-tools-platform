@@ -189,7 +189,11 @@ export function looksLikeKrutiOrDevLysText(text: string): boolean {
 }
 
 export function hasBrokenHindiGlyphs(text: string): boolean {
-  return /[\uFFFD\u0000\uE000-\uF8FF]/.test(text || '');
+  if (!text) return false;
+  if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\uE000-\uF8FF\uFFFD\u25A0-\u25FF]/.test(text)) return true;
+  if (/[^\u0904-\u0939\u0958-\u0963\s\u200C\u200D][\u093E-\u094D\u0901-\u0903]/.test(text)) return true;
+  if (/[\u0900-\u097F]/.test(text) && /[^\u0020-\u007E\u0900-\u097F\u200C\u200D\u2010-\u2027\u20B9\r\n\t]/.test(text)) return true;
+  return false;
 }
 
 export function repairExtractedHindiText(input: string): string {
