@@ -113,12 +113,17 @@ export async function renderEditedPageToCanvas(
       ctx.textBaseline = 'top';
 
       const lines = wrapTextLines(ctx, b.text, Math.max(w, fontPx * 2));
-      const lineHeight = fontPx * 1.24;
-      const neededH = Math.max(h, lines.length * lineHeight + 4 * scale);
+      const lineHeight = fontPx * 1.2;
+      const neededH =
+        lines.length <= 1
+          ? Math.min(Math.max(h, fontPx * 1.15), fontPx * 1.32)
+          : Math.max(h, lines.length * lineHeight + 1 * scale);
+      const maxLineW = lines.reduce((m, l) => Math.max(m, ctx.measureText(l).width), 0);
+      const maskW = Math.min(canvas.width - x, Math.max(w + 2, maxLineW + 4));
 
-      // Mask original PDF text region cleanly
+      // Tight mask keeps surrounding table borders intact
       ctx.fillStyle = b.bgColor || '#ffffff';
-      ctx.fillRect(x - 2, y - 2, w + 6, neededH + 4);
+      ctx.fillRect(x - 1, y, maskW, neededH);
 
       if (b.text.trim()) {
         ctx.fillStyle = b.color || '#111827';

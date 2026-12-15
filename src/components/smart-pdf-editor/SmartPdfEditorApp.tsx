@@ -39,6 +39,7 @@ import {
   loadPdfDocument,
   renderPdfPageToCanvas,
   sampleBgColorFromCanvas,
+  sampleBlockColorsFromCanvas,
   validatePdfFile,
 } from '../../lib/smart-pdf-editor/pdfEngine';
 import {
@@ -244,14 +245,21 @@ export default function SmartPdfEditorApp() {
       setErrorMsg('Official government credential ka original text alter karna restricted hai.');
       return;
     }
-    const bgSample =
+    const sampled =
       !selectedBlock.edited && !selectedBlock.isUserAdded
-        ? sampleBgColorFromCanvas(canvasRef.current, selectedBlock.x, selectedBlock.y, zoom)
-        : selectedBlock.bgColor;
+        ? sampleBlockColorsFromCanvas(
+            canvasRef.current,
+            selectedBlock.x,
+            selectedBlock.y,
+            selectedBlock.width,
+            selectedBlock.height,
+            zoom
+          )
+        : { bgColor: selectedBlock.bgColor, textColor: selectedBlock.color };
 
     const next = blocks.map((b) =>
       b.id === selectedBlock.id
-        ? { ...b, bgColor: bgSample, ...patch, edited: true }
+        ? { ...b, bgColor: sampled.bgColor, color: sampled.textColor, ...patch, edited: true }
         : b
     );
     if (recordHistory) commitBlocks(next);
@@ -377,6 +385,23 @@ export default function SmartPdfEditorApp() {
 
   const handleSelectBlock = (blk: ExtractedTextBlock) => {
     setSelectedBlockId(blk.id);
+    if (!blk.edited && !blk.isUserAdded && canvasRef.current) {
+      const sampled = sampleBlockColorsFromCanvas(
+        canvasRef.current,
+        blk.x,
+        blk.y,
+        blk.width,
+        blk.height,
+        zoom
+      );
+      setBlocks((prev) =>
+        prev.map((b) =>
+          b.id === blk.id && !b.edited
+            ? { ...b, bgColor: sampled.bgColor, color: sampled.textColor }
+            : b
+        )
+      );
+    }
     if (!blk.isUserAdded && hasBrokenHindiGlyphs(blk.text)) {
       void handleRepairBlockWithLineOcr(blk);
     }

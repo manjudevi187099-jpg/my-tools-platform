@@ -346,3 +346,87 @@ export function sampleBgColorFromCanvas(
     return '#ffffff';
   }
 }
+
+export function sampleBlockColorsFromCanvas(
+  canvas: HTMLCanvasElement | null,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  zoom: number
+): { bgColor: string; textColor: string } {
+  const fallback = { bgColor: '#ffffff', textColor: '#111827' };
+  if (!canvas) return fallback;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return fallback;
+  try {
+    const dpr = canvas.width / Math.max(1, parseFloat(canvas.style.width) || canvas.width);
+    const x0 = Math.max(0, Math.floor(x * zoom * dpr));
+    const y0 = Math.max(0, Math.floor(y * zoom * dpr));
+    const rw = Math.max(4, Math.min(canvas.width - x0, Math.ceil(width * zoom * dpr)));
+    const rh = Math.max(4, Math.min(canvas.height - y0, Math.ceil(height * zoom * dpr)));
+    const d = ctx.getImageData(x0, y0, rw, rh).data;
+
+    // 1. Dominant bucket inside box = true background color (ignores thin borders)
+    const bgBuckets = new Map<number, { r: number; g: number; b: number; n: number }>();
+    const padX = rw > 8 ? 2 : 0;
+    const padY = rh > 8 ? 2 : 0;
+    for (let py = padY; py < rh - padY; py += 2) {
+      for (let px = padX; px < rw - padX; px += 2) {
+        const i = (py * rw + px) * 4;
+        if (d[i + 3] < 20) continue;
+        const key = ((d[i] >> 4) << 8) | ((d[i + 1] >> 4) << 4) | (d[i + 2] >> 4);
+        const cur = bgBuckets.get(key) || { r: 0, g: 0, b: 0, n: 0 };
+        cur.r += d[i]; cur.g += d[i + 1]; cur.b += d[i + 2]; cur.n++;
+        bgBuckets.set(key, cur);
+      }
+    }
+
+    let bestBg = { r: 255, g: 255, b: 255, n: 1 };
+    bgBuckets.forEach((v) => {
+      if (v.n > bestBg.n) bestBg = v;
+    });
+    const bgR = Math.round(bestBg.r / bestBg.n);
+    const bgG = Math.round(bestBg.g / bestBg.n);
+    const bgB = Math.round(bestBg.b / bestBg.n);
+
+    // 2. High-contrast ink pixels inside box = true text color (white on navy, red on white, etc.)
+    const inkBuckets = new Map<number, { r: number; g: number; b: number; n: number; dist: number }>();
+    for (let py = padY; py < rh - padY; py += 2) {
+      for (let px = padX; px < rw - padX; px += 2) {
+        const i = (py * rw + px) * 4;
+        if (d[i + 3] < 20) continue;
+        const dist = Math.abs(d[i] - bgR) + Math.abs(d[i + 1] - bgG) + Math.abs(d[i + 2] - bgB);
+        if (dist < 110) continue;
+        const key = ((d[i] >> 4) << 8) | ((d[i + 1] >> 4) << 4) | (d[i + 2] >> 4);
+        const cur = inkBuckets.get(key) || { r: 0, g: 0, b: 0, n: 0, dist };
+        cur.r += d[i]; cur.g += d[i + 1]; cur.b += d[i + 2]; cur.n++;
+        if (dist > cur.dist) cur.dist = dist;
+        inkBuckets.set(key, cur);
+      }
+    }
+
+    const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+    let txR = bgLum < 128 ? 255 : 17;
+    let txG = bgLum < 128 ? 255 : 24;
+    let txB = bgLum < 128 ? 255 : 39;
+
+    let bestScore = 0;
+    inkBuckets.forEach((v) => {
+      const score = v.n * (v.dist * v.dist);
+      if (score > bestScore) {
+        bestScore = score;
+        txR = Math.round(v.r / v.n);
+        txG = Math.round(v.g / v.n);
+        txB = Math.round(v.b / v.n);
+      }
+    });
+
+    const toHex = (r: number, g: number, b: number) =>
+      `#${[r, g, b].map((v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0')).join('')}`;
+
+    return { bgColor: toHex(bgR, bgG, bgB), textColor: toHex(txR, txG, txB) };
+  } catch {
+    return fallback;
+  }
+}

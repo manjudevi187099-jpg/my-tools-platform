@@ -24,18 +24,20 @@ function enhanceTextForOcr(canvas: HTMLCanvasElement, cleanLightBg = true) {
   const imgData = ctx.getImageData(0, 0, w, h);
   const d = imgData.data;
 
-  // Detect dark-background header bars (white text on dark blue/black) and invert
-  let edgeLumSum = 0;
-  let edgeCount = 0;
-  for (let x = 0; x < w; x += 4) {
-    for (const y of [0, 1, h - 2, h - 1]) {
-      if (y < 0 || y >= h) continue;
+  // Detect dark-background header bars using dominant interior luminance
+  const bins = new Int32Array(16);
+  for (let y = 2; y < h - 2; y += 2) {
+    for (let x = 2; x < w - 2; x += 2) {
       const i = (y * w + x) * 4;
-      edgeLumSum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-      edgeCount++;
+      const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      bins[Math.min(15, lum >> 4)]++;
     }
   }
-  const invert = edgeCount > 0 && edgeLumSum / edgeCount < 115;
+  let topBin = 15;
+  for (let b = 0; b < 16; b++) {
+    if (bins[b] > bins[topBin]) topBin = b;
+  }
+  const invert = topBin * 16 + 8 < 130;
 
   for (let i = 0; i < d.length; i += 4) {
     let gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
@@ -333,6 +335,35 @@ function cleanSingleLineOcrOutput(raw: string): string {
   return s;
 }
 
+function preserveCleanAsciiTail(rawPdfText: string, ocrText: string): string {
+  if (!rawPdfText || !ocrText) return ocrText;
+  const sepRegex = /\s+([-\u2013\u2014\/:])\s+/g;
+  let match: RegExpExecArray | null;
+  while ((match = sepRegex.exec(rawPdfText)) !== null) {
+    const leftRaw = rawPdfText.slice(0, match.index);
+    if (!/[\u0900-\u097f\u0000-\u001f\ue000-\uf8ff\ufffd]/.test(leftRaw)) continue;
+    const tail = rawPdfText.slice(match.index + match[0].length).trim();
+    if (
+      tail.length >= 4 &&
+      /[A-Za-z0-9]{2,}/.test(tail) &&
+      !/[\u0900-\u097f]/.test(tail) &&
+      !/[\u0000-\u001f\u007f-\u009f\ue000-\uf8ff\ufffd\u25a0-\u25ff]/.test(tail)
+    ) {
+      const firstWord = tail.split(/\s+/)[0];
+      const fwIdx =
+        firstWord.length >= 3
+          ? ocrText.toLowerCase().indexOf(firstWord.toLowerCase())
+          : -1;
+      if (fwIdx > 1) {
+        const leftPart = ocrText.slice(0, fwIdx).replace(/[\s\-\u2013\u2014\/:]+$/, '').trim();
+        if (leftPart) return `${leftPart}${match[0]}${tail}`;
+      }
+      break;
+    }
+  }
+  return ocrText;
+}
+
 export async function ocrSingleBlockFromPdf(
   pdfDoc: any,
   block: ExtractedTextBlock,
@@ -416,7 +447,7 @@ export async function ocrSingleBlockFromPdf(
       lines.sort((a, b) => b.text.length * (b.confidence || 50) - a.text.length * (a.confidence || 50));
       bestRaw = lines[0].text;
     }
-    let cleaned = cleanSingleLineOcrOutput(bestRaw);
+    let cleaned = preserveCleanAsciiTail(block.rawText || '', cleanSingleLineOcrOutput(bestRaw));
 
     // Preserve numeric row prefix (e.g. "1. ", "2. ") from PDF rawText if OCR dropped it
     const rawPfx = (block.rawText || '').trim().match(/^(\d+[.)])\s+/);
