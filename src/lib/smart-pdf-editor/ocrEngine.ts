@@ -17,17 +17,42 @@ export interface OcrRunResult {
   lowConfidenceCount: number;
 }
 
-function preprocessCanvasForOcr(canvas: HTMLCanvasElement) {
+function enhanceTextForOcr(canvas: HTMLCanvasElement, cleanLightBg = true) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
-  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const { width: w, height: h } = canvas;
+  const imgData = ctx.getImageData(0, 0, w, h);
   const d = imgData.data;
+
+  // Detect dark-background header bars (white text on dark blue/black) and invert
+  let edgeLumSum = 0;
+  let edgeCount = 0;
+  for (let x = 0; x < w; x += 4) {
+    for (const y of [0, 1, h - 2, h - 1]) {
+      if (y < 0 || y >= h) continue;
+      const i = (y * w + x) * 4;
+      edgeLumSum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      edgeCount++;
+    }
+  }
+  const invert = edgeCount > 0 && edgeLumSum / edgeCount < 115;
+
   for (let i = 0; i < d.length; i += 4) {
-    const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-    const boosted = Math.max(0, Math.min(255, (gray - 128) * 1.25 + 128));
-    d[i] = boosted;
-    d[i + 1] = boosted;
-    d[i + 2] = boosted;
+    let gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    if (invert) gray = 255 - gray;
+    // Keep thin Devanagari matras dark & crisp, while whitening light gray table fills
+    let out: number;
+    if (cleanLightBg && gray >= 218) {
+      out = 255;
+    } else if (gray < 190) {
+      out = Math.max(0, Math.round(gray * 0.72));
+    } else {
+      out = Math.round(gray);
+    }
+    d[i] = out;
+    d[i + 1] = out;
+    d[i + 2] = out;
+    d[i + 3] = 255;
   }
   ctx.putImageData(imgData, 0, 0);
 }
@@ -81,7 +106,7 @@ export async function runOcrOnPdfPages(
   onProgress?: (info: OcrProgressInfo) => void
 ): Promise<OcrRunResult> {
   const { createWorker } = await import('tesseract.js');
-  const ocrScale = 2.2;
+  const ocrScale = 2.4;
   let activePageIdx = 0;
 
   const worker: any = await createWorker(lang, 1, {
@@ -123,7 +148,7 @@ export async function runOcrOnPdfPages(
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       await page.render({ canvasContext: ctx, viewport }).promise;
-      preprocessCanvasForOcr(canvas);
+      enhanceTextForOcr(canvas, false);
 
       const res = await worker.recognize(canvas, {}, { text: true, blocks: true });
       const data = res?.data || {};
@@ -187,70 +212,78 @@ export async function runOcrOnPdfPages(
 let cachedLineWorker: any = null;
 let cachedLineLang = '';
 
-function eraseEdgeBleed(canvas: HTMLCanvasElement) {
+function eraseTableBordersAndBleed(canvas: HTMLCanvasElement) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const { width: w, height: h } = canvas;
-  if (w < 8 || h < 10) return;
+  if (w < 12 || h < 14) return;
   const img = ctx.getImageData(0, 0, w, h);
   const d = img.data;
 
-  const isDark = (i: number) => 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2] < 200;
+  const isDark = (i: number) => d[i] < 190;
   const clearCol = (x: number) => {
     for (let y = 0; y < h; y++) {
       const i = (y * w + x) * 4;
       d[i] = 255; d[i + 1] = 255; d[i + 2] = 255; d[i + 3] = 255;
     }
   };
-  const colDarkRatio = (x: number) => {
+  const clearRow = (y: number) => {
+    const off = y * w * 4;
+    for (let x = 0; x < w; x++) {
+      const i = off + x * 4;
+      d[i] = 255; d[i + 1] = 255; d[i + 2] = 255; d[i + 3] = 255;
+    }
+  };
+
+  // 1. Erase ONLY true full-height vertical table border lines (>= 88% height) on outer 14px
+  const sideLimit = Math.min(14, Math.floor(w * 0.06));
+  const checkAndClearVertBorder = (x: number) => {
     let dark = 0;
     for (let y = 0; y < h; y++) {
       if (isDark((y * w + x) * 4)) dark++;
     }
-    return dark / h;
+    if (dark / h >= 0.88) clearCol(x);
   };
+  for (let x = 0; x < sideLimit; x++) checkAndClearVertBorder(x);
+  for (let x = w - 1; x >= w - sideLimit; x--) checkAndClearVertBorder(x);
 
-  // Wipe vertical table border lines on outer left/right edges
-  const sideLimit = Math.min(20, Math.floor(w * 0.1));
-  for (let x = 0; x < sideLimit; x++) {
-    if (colDarkRatio(x) >= 0.6) {
-      clearCol(x);
-      if (x + 1 < w && colDarkRatio(x + 1) >= 0.45) clearCol(x + 1);
-    }
-  }
-  for (let x = w - 1; x >= w - sideLimit; x--) {
-    if (colDarkRatio(x) >= 0.6) {
-      clearCol(x);
-      if (x - 1 >= 0 && colDarkRatio(x - 1) >= 0.45) clearCol(x - 1);
-    }
-  }
-
-  // Wipe top/bottom adjacent-line bleed
+  // 2. Erase ONLY true horizontal table gridlines (>= 65% width) in top/bottom 25%
+  const band = Math.floor(h * 0.25);
   const rowInk = new Int32Array(h);
   for (let y = 0; y < h; y++) {
     let dark = 0;
-    const rowOff = y * w * 4;
+    const off = y * w * 4;
     for (let x = 0; x < w; x++) {
-      if (isDark(rowOff + x * 4)) dark++;
+      if (isDark(off + x * 4)) dark++;
     }
     rowInk[y] = dark;
-  }
-  const maxTrim = Math.floor(h * 0.26);
-  const clearRow = (y: number) => {
-    const rowOff = y * w * 4;
-    for (let x = 0; x < w; x++) {
-      const i = rowOff + x * 4;
-      d[i] = 255; d[i + 1] = 255; d[i + 2] = 255; d[i + 3] = 255;
+    if ((y < band || y >= h - band) && dark >= w * 0.65) {
+      clearRow(y);
+      rowInk[y] = 0;
     }
-  };
-  if (rowInk[0] > 0 || rowInk[1] > 0) {
-    let y = 0;
-    while (y < maxTrim && rowInk[y] > 0) { clearRow(y); y++; }
   }
-  if (rowInk[h - 1] > 0 || rowInk[h - 2] > 0) {
-    let y = h - 1;
-    while (y > h - 1 - maxTrim && rowInk[y] > 0) { clearRow(y); y--; }
+
+  // 3. Erase adjacent-line bleed ONLY if touching very edge AND separated by a white gap
+  const maxBleed = Math.floor(h * 0.22);
+  if (rowInk[0] > 0) {
+    let gapAt = -1;
+    for (let y = 1; y <= maxBleed; y++) {
+      if (rowInk[y] === 0) { gapAt = y; break; }
+    }
+    if (gapAt > 0) {
+      for (let y = 0; y < gapAt; y++) clearRow(y);
+    }
   }
+  if (rowInk[h - 1] > 0) {
+    let gapAt = -1;
+    for (let y = h - 2; y >= h - 1 - maxBleed; y--) {
+      if (rowInk[y] === 0) { gapAt = y; break; }
+    }
+    if (gapAt > 0) {
+      for (let y = h - 1; y > gapAt; y--) clearRow(y);
+    }
+  }
+
   ctx.putImageData(img, 0, 0);
 }
 
@@ -261,25 +294,22 @@ function normalizeToken(tok: string): string {
 function cleanSingleLineOcrOutput(raw: string): string {
   let s = raw.replace(/\r?\n+/g, ' ').replace(/\s+/g, ' ').trim();
   s = s
-    .replace(/^[|\u00a6\u2502\u0964\[\]]+\s*/, '')
+    .replace(/^[|\u00a6\u2502\[\]]+\s*/, '')
     .replace(/\s*[|\u00a6\u2502\[\]]+$/, '')
     .trim();
 
   const words = s.split(' ').filter(Boolean);
   if (words.length >= 6) {
     const norm = words.map(normalizeToken);
-    const tailLen = words.length >= 8 ? 2 : 2;
-    const endKey = norm.slice(-tailLen).join(' ');
-
+    const endKey = norm.slice(-2).join(' ');
     if (endKey.length >= 4) {
       let firstEndIdx = -1;
-      for (let i = 0; i <= norm.length - tailLen * 2; i++) {
-        if (norm.slice(i, i + tailLen).join(' ') === endKey) {
-          firstEndIdx = i + tailLen;
+      for (let i = 0; i <= norm.length - 4; i++) {
+        if (norm.slice(i, i + 2).join(' ') === endKey) {
+          firstEndIdx = i + 2;
           break;
         }
       }
-
       if (firstEndIdx >= 3 && words.length - firstEndIdx >= 3) {
         const half1 = words.slice(0, firstEndIdx).join(' ').trim();
         const half2 = words
@@ -308,7 +338,7 @@ export async function ocrSingleBlockFromPdf(
   block: ExtractedTextBlock,
   lang: OcrLang = 'hin+eng'
 ): Promise<string> {
-  const renderScale = 2.6;
+  const renderScale = 4.0;
   const page = await pdfDoc.getPage(block.pageIndex + 1);
   const viewport = page.getViewport({ scale: renderScale });
 
@@ -322,11 +352,11 @@ export async function ocrSingleBlockFromPdf(
   fCtx.fillRect(0, 0, fullCanvas.width, fullCanvas.height);
   await page.render({ canvasContext: fCtx, viewport }).promise;
 
-  // Tight left/right crop avoids table borders; clean white padding added after bleed trim
-  const padLeft = 0.4 * renderScale;
-  const padRight = 2.0 * renderScale;
-  const padTop = 1.4 * renderScale;
-  const padBottom = 1.0 * renderScale;
+  // Generous vertical padding keeps Hindi top/bottom matras (u, ra, bindu) 100% intact
+  const padLeft = 1.8 * renderScale;
+  const padRight = 3.0 * renderScale;
+  const padTop = 2.6 * renderScale;
+  const padBottom = 2.8 * renderScale;
   const sx = Math.max(0, Math.floor(block.x * renderScale - padLeft));
   const sy = Math.max(0, Math.floor(block.y * renderScale - padTop));
   const sw = Math.min(fullCanvas.width - sx, Math.ceil(block.width * renderScale + padLeft + padRight));
@@ -334,7 +364,7 @@ export async function ocrSingleBlockFromPdf(
 
   const rawCrop = document.createElement('canvas');
   rawCrop.width = Math.max(32, sw);
-  rawCrop.height = Math.max(16, sh);
+  rawCrop.height = Math.max(20, sh);
   const rCtx = rawCrop.getContext('2d');
   if (!rCtx) {
     fullCanvas.width = 0; fullCanvas.height = 0;
@@ -343,9 +373,11 @@ export async function ocrSingleBlockFromPdf(
   rCtx.fillStyle = '#ffffff';
   rCtx.fillRect(0, 0, rawCrop.width, rawCrop.height);
   rCtx.drawImage(fullCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
-  eraseEdgeBleed(rawCrop);
 
-  const margin = 32;
+  enhanceTextForOcr(rawCrop, true);
+  eraseTableBordersAndBleed(rawCrop);
+
+  const margin = 40;
   const cropCanvas = document.createElement('canvas');
   cropCanvas.width = rawCrop.width + margin * 2;
   cropCanvas.height = rawCrop.height + margin * 2;
@@ -357,7 +389,6 @@ export async function ocrSingleBlockFromPdf(
   cCtx.fillStyle = '#ffffff';
   cCtx.fillRect(0, 0, cropCanvas.width, cropCanvas.height);
   cCtx.drawImage(rawCrop, margin, margin);
-  preprocessCanvasForOcr(cropCanvas);
 
   fullCanvas.width = 0; fullCanvas.height = 0;
   rawCrop.width = 0; rawCrop.height = 0;
@@ -371,8 +402,9 @@ export async function ocrSingleBlockFromPdf(
       const { createWorker } = await import('tesseract.js');
       cachedLineWorker = await createWorker(lang, 1);
       await cachedLineWorker.setParameters({
-        tessedit_pageseg_mode: '13' as any,
+        tessedit_pageseg_mode: '7' as any,
         user_defined_dpi: '300',
+        preserve_interword_spaces: '1',
       });
       cachedLineLang = lang;
     }
@@ -381,11 +413,17 @@ export async function ocrSingleBlockFromPdf(
     const lines = extractLinesFromTesseractData(res?.data || {});
     let bestRaw = String(res?.data?.text || '');
     if (lines.length > 0) {
-      // Pick ONLY the single best line so duplicate OCR lines are never merged
       lines.sort((a, b) => b.text.length * (b.confidence || 50) - a.text.length * (a.confidence || 50));
       bestRaw = lines[0].text;
     }
-    const cleaned = cleanSingleLineOcrOutput(bestRaw);
+    let cleaned = cleanSingleLineOcrOutput(bestRaw);
+
+    // Preserve numeric row prefix (e.g. "1. ", "2. ") from PDF rawText if OCR dropped it
+    const rawPfx = (block.rawText || '').trim().match(/^(\d+[.)])\s+/);
+    if (rawPfx && cleaned && !/^\d+[.)]\s*/.test(cleaned)) {
+      cleaned = `${rawPfx[1]} ${cleaned}`;
+    }
+
     return cleaned || block.text;
   } catch (err) {
     if (cachedLineWorker) {
