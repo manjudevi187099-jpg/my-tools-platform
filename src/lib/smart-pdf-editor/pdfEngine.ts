@@ -195,6 +195,14 @@ export async function analyzeAndExtractPdf(
     const merged: ExtractedTextBlock[] = [];
     for (const item of rawItems) {
       const prev = merged[merged.length - 1];
+      if (
+        prev &&
+        Math.abs(prev.y - item.y) <= 2 &&
+        item.x <= prev.x + prev.width - 2 &&
+        prev.rawText.trim().endsWith(item.rawText.trim())
+      ) {
+        continue;
+      }
       const sameLine =
         prev &&
         Math.abs(prev.y - item.y) <= Math.max(prev.fontSize, item.fontSize) * 0.45 &&
