@@ -222,32 +222,46 @@ export async function renderEditedPageToCanvas(
         maskW = Math.min(availableW, Math.max(w + 2, maxLineW + 4));
       }
 
-      // Tight mask keeps horizontal & vertical table borders intact
+      // Start mask slightly below top-edge so upper line descenders (u-matra) are never clipped
+      const maskTopPad = isSingleLineEdit ? fontPx * 0.08 : 0;
+      const maskLeftPad = isSingleLineEdit ? Math.min(2 * scale, x) : 1;
+      const maskY = y + maskTopPad;
+      const maskH = isSingleLineEdit ? Math.max(fontPx * 1.08, neededH - maskTopPad) : neededH;
+
       ctx.fillStyle = b.bgColor || '#ffffff';
-      ctx.fillRect(x - 1, y, maskW, neededH);
+      ctx.fillRect(x - maskLeftPad, maskY, maskW + maskLeftPad, maskH);
 
       if (b.text.trim()) {
-        ctx.fillStyle = b.color || '#111827';
+        ctx.fillStyle = b.color || '#000000';
         ctx.textAlign = b.align || 'left';
         const drawBoxW = Math.max(w, maskW - 4);
         const drawX =
-          b.align === 'center' ? x + drawBoxW / 2 : b.align === 'right' ? x + drawBoxW : x + 1;
-        const startY = isSingleLineEdit ? y + Math.max(0, (neededH - fontPx) * 0.16) : y;
+          b.align === 'center' ? x + drawBoxW / 2 : b.align === 'right' ? x + drawBoxW : x;
 
-        lines.forEach((line, idx) => {
-          const drawY = startY + idx * (fontPx * 1.2);
-          ctx.fillText(line, drawX, drawY);
-          if (b.underline && line.trim()) {
-            const ulW = ctx.measureText(line).width;
+        if (isSingleLineEdit) {
+          // Exact PDF alphabetic baseline (y = tx[5] - fontSize * 0.96)
+          ctx.textBaseline = 'alphabetic';
+          const baselineY = y + b.fontSize * scale * 0.94;
+          ctx.fillText(lines[0], drawX, baselineY);
+          if (b.underline) {
+            const ulW = ctx.measureText(lines[0]).width;
             const ulX =
-              b.align === 'center'
-                ? drawX - ulW / 2
-                : b.align === 'right'
-                  ? drawX - ulW
-                  : drawX;
-            ctx.fillRect(ulX, drawY + fontPx * 1.05, ulW, Math.max(1, scale * 0.8));
+              b.align === 'center' ? drawX - ulW / 2 : b.align === 'right' ? drawX - ulW : drawX;
+            ctx.fillRect(ulX, baselineY + fontPx * 0.12, ulW, Math.max(1, scale * 0.8));
           }
-        });
+        } else {
+          ctx.textBaseline = 'top';
+          lines.forEach((line, idx) => {
+            const drawY = y + idx * (fontPx * 1.2);
+            ctx.fillText(line, drawX, drawY);
+            if (b.underline && line.trim()) {
+              const ulW = ctx.measureText(line).width;
+              const ulX =
+                b.align === 'center' ? drawX - ulW / 2 : b.align === 'right' ? drawX - ulW : drawX;
+              ctx.fillRect(ulX, drawY + fontPx * 1.05, ulW, Math.max(1, scale * 0.8));
+            }
+          });
+        }
       }
       ctx.restore();
     }

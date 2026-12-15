@@ -255,11 +255,11 @@ export default function SmartPdfEditorApp() {
             selectedBlock.height,
             zoom
           )
-        : { bgColor: selectedBlock.bgColor, textColor: selectedBlock.color };
+        : { bgColor: selectedBlock.bgColor, textColor: selectedBlock.color, isBold: selectedBlock.bold };
 
     const next = blocks.map((b) =>
       b.id === selectedBlock.id
-        ? { ...b, bgColor: sampled.bgColor, color: sampled.textColor, ...patch, edited: true }
+        ? { ...b, bgColor: sampled.bgColor, color: sampled.textColor, bold: b.bold || sampled.isBold, ...patch, edited: true }
         : b
     );
     if (recordHistory) commitBlocks(next);
@@ -397,7 +397,7 @@ export default function SmartPdfEditorApp() {
       setBlocks((prev) =>
         prev.map((b) =>
           b.id === blk.id && !b.edited
-            ? { ...b, bgColor: sampled.bgColor, color: sampled.textColor }
+            ? { ...b, bgColor: sampled.bgColor, color: sampled.textColor, bold: b.bold || sampled.isBold }
             : b
         )
       );
@@ -944,6 +944,7 @@ export default function SmartPdfEditorApp() {
                             type="number"
                             min={6}
                             max={72}
+                            step={0.5}
                             value={selectedBlock.fontSize}
                             onChange={(e) =>
                               updateSelectedBlock({ fontSize: Math.max(6, Number(e.target.value) || 12) })

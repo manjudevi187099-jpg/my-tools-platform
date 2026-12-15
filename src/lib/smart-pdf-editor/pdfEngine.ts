@@ -354,8 +354,8 @@ export function sampleBlockColorsFromCanvas(
   width: number,
   height: number,
   zoom: number
-): { bgColor: string; textColor: string } {
-  const fallback = { bgColor: '#ffffff', textColor: '#111827' };
+): { bgColor: string; textColor: string; isBold: boolean } {
+  const fallback = { bgColor: '#ffffff', textColor: '#000000', isBold: false };
   if (!canvas) return fallback;
   const ctx = canvas.getContext('2d');
   if (!ctx) return fallback;
@@ -367,11 +367,10 @@ export function sampleBlockColorsFromCanvas(
     const rh = Math.max(4, Math.min(canvas.height - y0, Math.ceil(height * zoom * dpr)));
     const d = ctx.getImageData(x0, y0, rw, rh).data;
 
-    // 1. Dominant bucket inside box = true background color (ignores thin borders)
     const bgBuckets = new Map<number, { r: number; g: number; b: number; n: number }>();
     const padX = rw > 8 ? 2 : 0;
     const padY = rh > 8 ? 2 : 0;
-    for (let py = padY; py < rh - padY; py += 2) {
+    for (let py = padY; py < rh - padY; py++) {
       for (let px = padX; px < rw - padX; px += 2) {
         const i = (py * rw + px) * 4;
         if (d[i + 3] < 20) continue;
@@ -389,43 +388,65 @@ export function sampleBlockColorsFromCanvas(
     const bgR = Math.round(bestBg.r / bestBg.n);
     const bgG = Math.round(bestBg.g / bestBg.n);
     const bgB = Math.round(bestBg.b / bestBg.n);
+    const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
 
-    // 2. High-contrast ink pixels inside box = true text color (white on navy, red on white, etc.)
-    const inkBuckets = new Map<number, { r: number; g: number; b: number; n: number; dist: number }>();
-    for (let py = padY; py < rh - padY; py += 2) {
-      for (let px = padX; px < rw - padX; px += 2) {
+    const inks: Array<{ r: number; g: number; b: number; lum: number }> = [];
+    const colHasInk = new Uint8Array(rw);
+    let inkTop = rh;
+    let inkBot = 0;
+    let strongInkCount = 0;
+
+    for (let py = padY; py < rh - padY; py++) {
+      for (let px = padX; px < rw - padX; px++) {
         const i = (py * rw + px) * 4;
         if (d[i + 3] < 20) continue;
         const dist = Math.abs(d[i] - bgR) + Math.abs(d[i + 1] - bgG) + Math.abs(d[i + 2] - bgB);
-        if (dist < 110) continue;
-        const key = ((d[i] >> 4) << 8) | ((d[i + 1] >> 4) << 4) | (d[i + 2] >> 4);
-        const cur = inkBuckets.get(key) || { r: 0, g: 0, b: 0, n: 0, dist };
-        cur.r += d[i]; cur.g += d[i + 1]; cur.b += d[i + 2]; cur.n++;
-        if (dist > cur.dist) cur.dist = dist;
-        inkBuckets.set(key, cur);
+        if (dist < 85) continue;
+        const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        inks.push({ r: d[i], g: d[i + 1], b: d[i + 2], lum });
+        if (dist >= 115) {
+          colHasInk[px] = 1;
+          strongInkCount++;
+          if (py < inkTop) inkTop = py;
+          if (py > inkBot) inkBot = py;
+        }
       }
     }
 
-    const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
-    let txR = bgLum < 128 ? 255 : 17;
-    let txG = bgLum < 128 ? 255 : 24;
-    let txB = bgLum < 128 ? 255 : 39;
+    let txR = bgLum < 128 ? 255 : 0;
+    let txG = bgLum < 128 ? 255 : 0;
+    let txB = bgLum < 128 ? 255 : 0;
 
-    let bestScore = 0;
-    inkBuckets.forEach((v) => {
-      const score = v.n * (v.dist * v.dist);
-      if (score > bestScore) {
-        bestScore = score;
-        txR = Math.round(v.r / v.n);
-        txG = Math.round(v.g / v.n);
-        txB = Math.round(v.b / v.n);
+    if (inks.length > 0) {
+      inks.sort((a, b) => (bgLum >= 128 ? a.lum - b.lum : b.lum - a.lum));
+      const take = Math.max(1, Math.ceil(inks.length * 0.2));
+      let sr = 0, sg = 0, sb = 0;
+      for (let k = 0; k < take; k++) {
+        sr += inks[k].r; sg += inks[k].g; sb += inks[k].b;
       }
-    });
+      txR = Math.round(sr / take);
+      txG = Math.round(sg / take);
+      txB = Math.round(sb / take);
+
+      const txLum = 0.299 * txR + 0.587 * txG + 0.114 * txB;
+      const sat = Math.max(txR, txG, txB) - Math.min(txR, txG, txB);
+      if (bgLum >= 128 && txLum < 72 && sat < 28) {
+        txR = 0; txG = 0; txB = 0;
+      } else if (bgLum < 128 && txLum > 195 && sat < 28) {
+        txR = 255; txG = 255; txB = 255;
+      }
+    }
+
+    let activeCols = 0;
+    for (let px = 0; px < rw; px++) if (colHasInk[px]) activeCols++;
+    const inkH = inkBot >= inkTop ? inkBot - inkTop + 1 : rh;
+    const density = strongInkCount / Math.max(1, activeCols * inkH);
+    const isBold = activeCols >= 8 && density >= 0.31;
 
     const toHex = (r: number, g: number, b: number) =>
       `#${[r, g, b].map((v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0')).join('')}`;
 
-    return { bgColor: toHex(bgR, bgG, bgB), textColor: toHex(txR, txG, txB) };
+    return { bgColor: toHex(bgR, bgG, bgB), textColor: toHex(txR, txG, txB), isBold };
   } catch {
     return fallback;
   }

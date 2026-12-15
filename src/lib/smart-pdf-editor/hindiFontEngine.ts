@@ -1,4 +1,5 @@
 export const EDITOR_FONT_FAMILIES = [
+  { label: 'Nirmala UI / Mangal (PDF Hindi Match)', value: '"Nirmala UI", "Mangal", "Noto Sans Devanagari", sans-serif' },
   { label: 'Noto Sans Devanagari (Hindi + Eng)', value: '"Noto Sans Devanagari", "Mangal", sans-serif' },
   { label: 'Mangal (Windows Hindi)', value: '"Mangal", "Noto Sans Devanagari", sans-serif' },
   { label: 'Arial / Sans-Serif', value: 'Arial, "Noto Sans Devanagari", sans-serif' },
@@ -14,7 +15,7 @@ export function ensureHindiFontsLoaded() {
   link.id = 'dhamaka-hindi-fonts';
   link.rel = 'stylesheet';
   link.href =
-    'https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@400;600;700;800&display=swap';
+    'https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@400;500;600;700;800&display=swap';
   document.head.appendChild(link);
 }
 
