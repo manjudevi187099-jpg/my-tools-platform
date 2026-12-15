@@ -76,6 +76,72 @@ function wrapTextLines(
   return result;
 }
 
+function hexToRgb(hex: string): [number, number, number] {
+  const c = (hex || '#ffffff').replace('#', '');
+  if (c.length !== 6) return [255, 255, 255];
+  return [
+    parseInt(c.slice(0, 2), 16) || 255,
+    parseInt(c.slice(2, 4), 16) || 255,
+    parseInt(c.slice(4, 6), 16) || 255,
+  ];
+}
+
+function findSafeRightEdge(
+  ctx: CanvasRenderingContext2D,
+  canvasW: number,
+  canvasH: number,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  bgColor: string,
+  pageBlocks: ExtractedTextBlock[],
+  current: ExtractedTextBlock,
+  scale: number
+): number {
+  let limit = canvasW - 10 * scale;
+
+  // 1. Stop before any next text block on the same horizontal row
+  for (const other of pageBlocks) {
+    if (other.id === current.id) continue;
+    const sameRow = Math.abs(other.y - current.y) <= Math.max(current.height, other.height) * 0.75;
+    if (sameRow && other.x > current.x + 8) {
+      limit = Math.min(limit, (other.x - 4) * scale);
+    }
+  }
+
+  // 2. Stop before any vertical table border line to the right on the canvas
+  const scanStart = Math.min(canvasW - 1, Math.max(0, Math.floor(x + w + 2)));
+  const scanEnd = Math.min(canvasW - 1, Math.floor(limit));
+  const yTop = Math.max(0, Math.floor(y + h * 0.15));
+  const yBot = Math.min(canvasH - 1, Math.ceil(y + h * 0.85));
+
+  if (scanEnd > scanStart + 4 && yBot > yTop + 3) {
+    try {
+      const [bgR, bgG, bgB] = hexToRgb(bgColor);
+      const sw = scanEnd - scanStart;
+      const sh = yBot - yTop;
+      const data = ctx.getImageData(scanStart, yTop, sw, sh).data;
+      for (let cx = 0; cx < sw; cx++) {
+        let diffCount = 0;
+        for (let cy = 0; cy < sh; cy++) {
+          const i = (cy * sw + cx) * 4;
+          const dist = Math.abs(data[i] - bgR) + Math.abs(data[i + 1] - bgG) + Math.abs(data[i + 2] - bgB);
+          if (dist >= 70) diffCount++;
+        }
+        if (diffCount / sh >= 0.72) {
+          limit = Math.min(limit, scanStart + cx - 3 * scale);
+          break;
+        }
+      }
+    } catch {
+      // ignore canvas read errors
+    }
+  }
+
+  return Math.max(x + w, limit);
+}
+
 export async function renderEditedPageToCanvas(
   pdfDoc: any,
   pageIndex: number,
@@ -98,45 +164,81 @@ export async function renderEditedPageToCanvas(
   await page.render({ canvasContext: ctx, viewport }).promise;
 
   if (rotation === 0) {
-    const editedBlocks = blocks.filter(
-      (b) => b.pageIndex === pageIndex && (b.edited || b.isUserAdded)
-    );
+    const pageBlocks = blocks.filter((b) => b.pageIndex === pageIndex);
+    const editedBlocks = pageBlocks.filter((b) => b.edited || b.isUserAdded);
+
     for (const b of editedBlocks) {
       const x = b.x * scale;
       const y = b.y * scale;
       const w = Math.max(b.width * scale, 12 * scale);
-      const h = Math.max(b.height * scale, b.fontSize * 1.3 * scale);
-      const fontPx = b.fontSize * scale;
+      const h = Math.max(b.height * scale, b.fontSize * 1.2 * scale);
+      const isSingleLineEdit = !b.isUserAdded && !b.text.includes('\n');
+      let fontPx = b.fontSize * scale;
+
+      const safeRight = findSafeRightEdge(
+        ctx,
+        canvas.width,
+        canvas.height,
+        x,
+        y,
+        w,
+        h,
+        b.bgColor || '#ffffff',
+        pageBlocks,
+        b,
+        scale
+      );
+      const availableW = Math.max(w, safeRight - x);
 
       ctx.save();
-      ctx.font = `${b.italic ? 'italic ' : ''}${b.bold ? '700 ' : '400 '}${fontPx}px ${b.fontFamily}`;
+      const buildFont = (px: number) =>
+        `${b.italic ? 'italic ' : ''}${b.bold ? '700 ' : '400 '}${px}px ${b.fontFamily}`;
+      ctx.font = buildFont(fontPx);
       ctx.textBaseline = 'top';
 
-      const lines = wrapTextLines(ctx, b.text, Math.max(w, fontPx * 2));
+      let lines: string[];
+      let neededH: number;
+      let maskW: number;
       const lineHeight = fontPx * 1.2;
-      const neededH =
-        lines.length <= 1
-          ? Math.min(Math.max(h, fontPx * 1.15), fontPx * 1.32)
-          : Math.max(h, lines.length * lineHeight + 1 * scale);
-      const maxLineW = lines.reduce((m, l) => Math.max(m, ctx.measureText(l).width), 0);
-      const maskW = Math.min(canvas.width - x, Math.max(w + 2, maxLineW + 4));
 
-      // Tight mask keeps surrounding table borders intact
+      if (isSingleLineEdit) {
+        let measuredW = ctx.measureText(b.text).width;
+        // If new text is wider than entire table cell, auto-shrink font to stay cleanly on 1 line
+        if (b.text.trim() && measuredW > availableW) {
+          fontPx = Math.max(fontPx * 0.62, fontPx * (availableW / measuredW));
+          ctx.font = buildFont(fontPx);
+          measuredW = ctx.measureText(b.text).width;
+        }
+        lines = [b.text];
+        neededH = Math.min(Math.max(b.height * scale, fontPx * 1.15), b.fontSize * 1.3 * scale);
+        maskW = Math.min(availableW, Math.max(w + 2, measuredW + 4));
+      } else {
+        lines = wrapTextLines(ctx, b.text, Math.max(w, fontPx * 2));
+        neededH =
+          lines.length <= 1
+            ? Math.min(Math.max(h, fontPx * 1.15), fontPx * 1.3)
+            : Math.max(h, lines.length * lineHeight + 1 * scale);
+        const maxLineW = lines.reduce((m, l) => Math.max(m, ctx.measureText(l).width), 0);
+        maskW = Math.min(availableW, Math.max(w + 2, maxLineW + 4));
+      }
+
+      // Tight mask keeps horizontal & vertical table borders intact
       ctx.fillStyle = b.bgColor || '#ffffff';
       ctx.fillRect(x - 1, y, maskW, neededH);
 
       if (b.text.trim()) {
         ctx.fillStyle = b.color || '#111827';
         ctx.textAlign = b.align || 'left';
+        const drawBoxW = Math.max(w, maskW - 4);
         const drawX =
-          b.align === 'center' ? x + w / 2 : b.align === 'right' ? x + w : x + 2;
+          b.align === 'center' ? x + drawBoxW / 2 : b.align === 'right' ? x + drawBoxW : x + 1;
+        const startY = isSingleLineEdit ? y + Math.max(0, (neededH - fontPx) * 0.16) : y;
 
         lines.forEach((line, idx) => {
-          const drawY = y + idx * lineHeight;
+          const drawY = startY + idx * (fontPx * 1.2);
           ctx.fillText(line, drawX, drawY);
           if (b.underline && line.trim()) {
-            const metrics = ctx.measureText(line);
-            const ulW = metrics.width;
+            const ulW = ctx.measureText(line).width;
             const ulX =
               b.align === 'center'
                 ? drawX - ulW / 2
