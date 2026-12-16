@@ -11,6 +11,7 @@ export type EditorMode = 'layout' | 'full-text';
 export interface ExtractedTextBlock {
   id: string;
   pageIndex: number;
+  pageId?: string;
   rawText: string;
   text: string;
   x: number;
@@ -37,6 +38,7 @@ export interface ExtractedTextBlock {
 
 export interface PageAnalysis {
   pageIndex: number;
+  pageId?: string;
   width: number;
   height: number;
   charCount: number;

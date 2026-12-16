@@ -57,6 +57,10 @@ import type {
 } from '../../lib/smart-pdf-editor/types';
 import RichTextEditorModeB, { buildHtmlFromBlocks } from './RichTextEditorModeB';
 import OcrAndExportBar from './OcrAndExportBar';
+import ProToolsBar from './ProToolsBar';
+import OverlayCanvasLayer from './OverlayCanvasLayer';
+import SignaturePadModal from './SignaturePadModal';
+import type { ActiveTool, OverlayItem, PageSlot } from '../../lib/smart-pdf-editor/overlayTypes';
 import { ocrSingleBlockFromPdf, runOcrOnPdfPages, type OcrLang, type OcrProgressInfo } from '../../lib/smart-pdf-editor/ocrEngine';
 import {
   exportDocumentAsDocx,
@@ -109,20 +113,54 @@ export default function SmartPdfEditorApp() {
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [showMobileInfo, setShowMobileInfo] = useState(false);
+  const [activeTool, setActiveTool] = useState<ActiveTool>('text');
+  const [overlays, setOverlays] = useState<OverlayItem[]>([]);
+  const [overlayUndoStack, setOverlayUndoStack] = useState<OverlayItem[][]>([]);
+  const [undoOrder, setUndoOrder] = useState<Array<'blocks' | 'overlays'>>([]);
+  const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
+  const [signModalOpen, setSignModalOpen] = useState(false);
+  const [pageSlots, setPageSlots] = useState<PageSlot[]>([]);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isRestricted = Boolean(analysis?.isRestrictedCredential);
-  const currentRotation = rotations[currentPage] || 0;
+  const totalPagesCount = pageSlots.length > 0 ? pageSlots.length : (analysis?.pageCount ?? 0);
+  const activeSlot: PageSlot | null = useMemo(() => {
+    if (pageSlots[currentPage]) return pageSlots[currentPage];
+    if (!analysis) return null;
+    return {
+      id: `orig-${currentPage}`,
+      sourcePageIndex: currentPage,
+      width: 595.28,
+      height: 841.89,
+      rotation: rotations[currentPage] || 0,
+    };
+  }, [pageSlots, currentPage, analysis, rotations]);
+
+  const activePageId = activeSlot?.id || `orig-${currentPage}`;
+  const currentRotation = activeSlot?.rotation ?? (rotations[currentPage] || 0);
 
   const pageBlocks = useMemo(
-    () => blocks.filter((b) => b.pageIndex === currentPage),
-    [blocks, currentPage]
+    () =>
+      blocks.filter((b) =>
+        b.pageId
+          ? b.pageId === activePageId
+          : activeSlot?.sourcePageIndex !== null && b.pageIndex === activeSlot?.sourcePageIndex
+      ),
+    [blocks, activePageId, activeSlot]
+  );
+  const pageOverlays = useMemo(
+    () => overlays.filter((o) => o.pageId === activePageId),
+    [overlays, activePageId]
   );
   const selectedBlock = useMemo(
     () => pageBlocks.find((b) => b.id === selectedBlockId) || null,
     [pageBlocks, selectedBlockId]
+  );
+  const selectedOverlay = useMemo(
+    () => pageOverlays.find((o) => o.id === selectedOverlayId) || null,
+    [pageOverlays, selectedOverlayId]
   );
 
   useEffect(() => {
@@ -133,17 +171,62 @@ export default function SmartPdfEditorApp() {
   }, []);
 
   useEffect(() => {
-    if (!pdfDoc || mode !== 'layout' || !canvasRef.current) return;
+    if (!pdfDoc || !analysis) {
+      setPageSlots([]);
+      setOverlays([]);
+      setOverlayUndoStack([]);
+      setUndoOrder([]);
+      setSelectedOverlayId(null);
+      setActiveTool('text');
+      return;
+    }
+    const initSlots: PageSlot[] = Array.from({ length: analysis.pageCount }, (_, i) => ({
+      id: `orig-${i}`,
+      sourcePageIndex: i,
+      width: 595.28,
+      height: 841.89,
+      rotation: 0,
+    }));
+    setPageSlots(initSlots);
+    setOverlays([]);
+    setOverlayUndoStack([]);
+    setUndoOrder([]);
+    setSelectedOverlayId(null);
+    setActiveTool('text');
+  }, [pdfDoc, analysis]);
+
+  useEffect(() => {
+    if (!pdfDoc || mode !== 'layout' || !canvasRef.current || !activeSlot) return;
     let cancelled = false;
-    renderPdfPageToCanvas(pdfDoc, currentPage, canvasRef.current, zoom, currentRotation).catch(
-      (err) => {
-        if (!cancelled) setErrorMsg(err?.message || 'Page render error.');
+    if (activeSlot.sourcePageIndex === null) {
+      const c = canvasRef.current;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const cssW = Math.floor(activeSlot.width * zoom);
+      const cssH = Math.floor(activeSlot.height * zoom);
+      c.width = Math.floor(cssW * dpr);
+      c.height = Math.floor(cssH * dpr);
+      c.style.width = `${cssW}px`;
+      c.style.height = `${cssH}px`;
+      const ctx = c.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, c.width, c.height);
       }
-    );
+      return;
+    }
+    renderPdfPageToCanvas(
+      pdfDoc,
+      activeSlot.sourcePageIndex,
+      canvasRef.current,
+      zoom,
+      currentRotation
+    ).catch((err) => {
+      if (!cancelled) setErrorMsg(err?.message || 'Page render error.');
+    });
     return () => {
       cancelled = true;
     };
-  }, [pdfDoc, currentPage, zoom, currentRotation, mode]);
+  }, [pdfDoc, activeSlot, zoom, currentRotation, mode]);
 
   useEffect(() => {
     return () => {
@@ -161,13 +244,47 @@ export default function SmartPdfEditorApp() {
       setHistoryIdx(updated.length - 1);
       return updated;
     });
+    setUndoOrder((prev) => [...prev.slice(-29), 'blocks']);
+  };
+
+  const commitOverlays = (next: OverlayItem[]) => {
+    setOverlayUndoStack((prev) => [...prev.slice(-29), overlays]);
+    setOverlays(next);
+    setUndoOrder((prev) => [...prev.slice(-29), 'overlays']);
+  };
+
+  const handleAddOverlay = (item: OverlayItem) => {
+    commitOverlays([...overlays, item]);
+    setSelectedBlockId(null);
+    setSelectedOverlayId(item.id);
+  };
+
+  const handleUpdateOverlay = (id: string, patch: Partial<OverlayItem>, commit = false) => {
+    const next = overlays.map((o) => (o.id === id ? { ...o, ...patch } : o));
+    if (commit) commitOverlays(next);
+    else setOverlays(next);
+  };
+
+  const handleDeleteSelectedOverlay = () => {
+    if (!selectedOverlayId) return;
+    commitOverlays(overlays.filter((o) => o.id !== selectedOverlayId));
+    setSelectedOverlayId(null);
   };
 
   const handleUndo = () => {
+    const last = undoOrder[undoOrder.length - 1];
+    if ((last === 'overlays' || historyIdx <= 0) && overlayUndoStack.length > 0) {
+      const prevOverlays = overlayUndoStack[overlayUndoStack.length - 1];
+      setOverlayUndoStack((prev) => prev.slice(0, -1));
+      setOverlays(prevOverlays);
+      setUndoOrder((prev) => prev.slice(0, -1));
+      return;
+    }
     if (historyIdx <= 0) return;
     const prevIdx = historyIdx - 1;
     setHistoryIdx(prevIdx);
     setBlocks(history[prevIdx]);
+    setUndoOrder((prev) => prev.slice(0, -1));
   };
 
   const handleRedo = () => {
@@ -315,7 +432,8 @@ export default function SmartPdfEditorApp() {
     const newId = `user-p${currentPage + 1}-${Date.now()}`;
     const newBlock: ExtractedTextBlock = {
       id: newId,
-      pageIndex: currentPage,
+      pageIndex: activeSlot?.sourcePageIndex ?? -1,
+      pageId: activePageId,
       rawText: '',
       text: isRestricted ? 'Annotation Note' : 'Naya Text Yahan Likhein',
       x: 60,
@@ -337,6 +455,7 @@ export default function SmartPdfEditorApp() {
       source: 'user',
     };
     commitBlocks([...blocks, newBlock]);
+    setSelectedOverlayId(null);
     setSelectedBlockId(newId);
     setShowTextBoxes(true);
   };
@@ -504,6 +623,8 @@ export default function SmartPdfEditorApp() {
           pageIndices,
           richHtml,
           fileName: analysis.fileName,
+          overlays,
+          pageSlots,
         });
         setStatusNotice('Edited PDF successfully download ho gayi.');
       } else if (format === 'jpeg') {
@@ -515,6 +636,8 @@ export default function SmartPdfEditorApp() {
           pageIndices,
           richHtml,
           fileName: analysis.fileName,
+          overlays,
+          pageSlots,
         });
         setStatusNotice(
           pageIndices.length > 1
@@ -522,11 +645,14 @@ export default function SmartPdfEditorApp() {
             : 'High-DPI JPEG image download ho gayi.'
         );
       } else {
+        const docxIndices = pageIndices
+          .map((idx) => (pageSlots[idx] ? pageSlots[idx].sourcePageIndex : idx))
+          .filter((v): v is number => v !== null && v >= 0);
         await exportDocumentAsDocx({
           mode,
           richHtml,
           blocks,
-          pageIndices,
+          pageIndices: docxIndices.length > 0 ? docxIndices : [0],
           fileName: analysis.fileName,
         });
         setStatusNotice('Editable Word (.docx) document download ho gaya.');
@@ -539,10 +665,79 @@ export default function SmartPdfEditorApp() {
   };
 
   const rotateCurrentPage = (delta: number) => {
+    setPageSlots((prev) =>
+      prev.map((slot, idx) =>
+        idx === currentPage
+          ? { ...slot, rotation: (((slot.rotation || 0) + delta) % 360 + 360) % 360 }
+          : slot
+      )
+    );
     setRotations((prev) => ({
       ...prev,
       [currentPage]: (((prev[currentPage] || 0) + delta) % 360 + 360) % 360,
     }));
+  };
+
+  const handleDeleteCurrentPage = () => {
+    if (pageSlots.length <= 1) return;
+    const removedId = pageSlots[currentPage]?.id;
+    const nextSlots = pageSlots.filter((_, idx) => idx !== currentPage);
+    setPageSlots(nextSlots);
+    if (removedId) {
+      setOverlays((prev) => prev.filter((o) => o.pageId !== removedId));
+    }
+    setCurrentPage((p) => Math.min(p, nextSlots.length - 1));
+    setSelectedBlockId(null);
+    setSelectedOverlayId(null);
+    setStatusNotice(`Page ${currentPage + 1} delete ho gaya.`);
+  };
+
+  const handleInsertBlankPage = () => {
+    const newSlot: PageSlot = {
+      id: `blank-${Date.now()}`,
+      sourcePageIndex: null,
+      width: activeSlot?.width || 595.28,
+      height: activeSlot?.height || 841.89,
+      rotation: 0,
+    };
+    const insertAt = currentPage + 1;
+    setPageSlots((prev) => [...prev.slice(0, insertAt), newSlot, ...prev.slice(insertAt)]);
+    setCurrentPage(insertAt);
+    setSelectedBlockId(null);
+    setSelectedOverlayId(null);
+    setStatusNotice(`Blank Page ${insertAt + 1} insert ho gaya.`);
+  };
+
+  const handleUploadImageOverlay = (dataUrl: string, w: number, h: number) => {
+    handleAddOverlay({
+      id: `ov-img-${Date.now()}`,
+      pageId: activePageId,
+      kind: 'image',
+      x: 70,
+      y: 90,
+      width: w,
+      height: h,
+      color: '#111827',
+      imageDataUrl: dataUrl,
+    });
+    setActiveTool('text');
+    setStatusNotice('Image add ho gayi! Drag karke move aur corner dot se resize karein.');
+  };
+
+  const handleSaveSignatureOverlay = (dataUrl: string) => {
+    handleAddOverlay({
+      id: `ov-sig-${Date.now()}`,
+      pageId: activePageId,
+      kind: 'signature',
+      x: 80,
+      y: 120,
+      width: 170,
+      height: 60,
+      color: '#1d4ed8',
+      imageDataUrl: dataUrl,
+    });
+    setActiveTool('text');
+    setStatusNotice('Signature add ho gaya! Drag karke apni jagah par set karein.');
   };
 
   const formatSize = (bytes: number) =>
@@ -963,7 +1158,7 @@ export default function SmartPdfEditorApp() {
 
             {/* OCR & Export Controls */}
             <OcrAndExportBar
-              totalPages={analysis.pageCount}
+              totalPages={totalPagesCount}
               currentPage={currentPage}
               scannedPages={analysis.scannedPages}
               isRestricted={isRestricted}
@@ -974,6 +1169,49 @@ export default function SmartPdfEditorApp() {
               onRunOcr={handleRunOcr}
               onExport={handleExport}
             />
+
+            {mode === 'layout' && (
+              <div className="bg-slate-50/90 border border-slate-200 rounded-2xl p-3 space-y-2">
+                <ProToolsBar
+                  activeTool={activeTool}
+                  onSelectTool={(t) => {
+                    setActiveTool(t);
+                    if (t !== 'text') setSelectedBlockId(null);
+                  }}
+                  onAddTextBox={() => {
+                    if (activeTool === 'text') handleAddTextBox();
+                  }}
+                  onUploadImage={handleUploadImageOverlay}
+                  onOpenSignModal={() => setSignModalOpen(true)}
+                  onUndo={handleUndo}
+                  canUndo={historyIdx > 0 || overlayUndoStack.length > 0}
+                  pageNumber={currentPage + 1}
+                  totalPages={totalPagesCount}
+                  zoom={zoom}
+                  onZoomIn={() => setZoom((z) => Math.min(2.2, +(z + 0.15).toFixed(2)))}
+                  onZoomOut={() => setZoom((z) => Math.max(0.5, +(z - 0.15).toFixed(2)))}
+                  onRotateLeft={() => rotateCurrentPage(-90)}
+                  onRotateRight={() => rotateCurrentPage(90)}
+                  onDeletePage={handleDeleteCurrentPage}
+                  onInsertBlankPage={handleInsertBlankPage}
+                  isRestricted={isRestricted}
+                />
+                {activeTool !== 'text' && (
+                  <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-bold text-sky-900 bg-sky-100/80 rounded-xl px-3 py-1.5">
+                    <span>
+                      Active Tool: <strong className="uppercase">{activeTool}</strong> — PDF page par click ya drag karein.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTool('text')}
+                      className="px-2.5 py-0.5 rounded-lg bg-sky-700 text-white text-[10px] font-black"
+                    >
+                      Done (Text Mode)
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Mobile Analysis Toggle */}
             <button
@@ -991,8 +1229,112 @@ export default function SmartPdfEditorApp() {
             {mode === 'layout' ? (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
                 {/* Left Panel: Selected Block Editor + Document Analysis */}
-                <aside className={`${showMobileInfo || selectedBlock ? 'block' : 'hidden'} lg:block lg:col-span-4 space-y-4`}>
-                  {selectedBlock ? (
+                <aside className={`${showMobileInfo || selectedBlock || selectedOverlay ? 'block' : 'hidden'} lg:block lg:col-span-4 space-y-4`}>
+                  {selectedOverlay ? (
+                    <div className="bg-white border-2 border-sky-300 rounded-2xl p-4 space-y-3 shadow-sm">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-black text-sky-800 uppercase">
+                          Edit {selectedOverlay.kind}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={handleDeleteSelectedOverlay}
+                          className="px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 text-[10px] font-black"
+                        >
+                          Delete
+                        </button>
+                      </div>
+
+                      {selectedOverlay.kind === 'link' && (
+                        <div className="space-y-2">
+                          <label className="block text-[10px] font-black text-slate-500 uppercase">
+                            Link Display Text
+                            <input
+                              type="text"
+                              value={selectedOverlay.label || ''}
+                              onChange={(e) => handleUpdateOverlay(selectedOverlay.id, { label: e.target.value })}
+                              className="mt-1 w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-bold text-slate-900"
+                            />
+                          </label>
+                          <label className="block text-[10px] font-black text-slate-500 uppercase">
+                            Target URL (Clickable in PDF)
+                            <input
+                              type="text"
+                              value={selectedOverlay.url || ''}
+                              onChange={(e) => handleUpdateOverlay(selectedOverlay.id, { url: e.target.value })}
+                              placeholder="https://example.com"
+                              className="mt-1 w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-bold text-slate-900"
+                            />
+                          </label>
+                        </div>
+                      )}
+
+                      {selectedOverlay.kind === 'form' && selectedOverlay.formType === 'textbox' && (
+                        <label className="block text-[10px] font-black text-slate-500 uppercase">
+                          Form Input Value
+                          <input
+                            type="text"
+                            value={selectedOverlay.label || ''}
+                            onChange={(e) => handleUpdateOverlay(selectedOverlay.id, { label: e.target.value })}
+                            className="mt-1 w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-bold text-slate-900"
+                          />
+                        </label>
+                      )}
+
+                      {selectedOverlay.kind !== 'image' && selectedOverlay.kind !== 'signature' && (
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="block text-[10px] font-black text-slate-500 uppercase">
+                            Color
+                            <input
+                              type="color"
+                              value={selectedOverlay.color || '#1d4ed8'}
+                              onChange={(e) => handleUpdateOverlay(selectedOverlay.id, { color: e.target.value })}
+                              className="mt-1 w-full h-8 rounded-lg border border-slate-300 cursor-pointer"
+                            />
+                          </label>
+                          {(selectedOverlay.kind === 'whiteout' ||
+                            selectedOverlay.kind === 'highlight' ||
+                            selectedOverlay.kind === 'shape' ||
+                            selectedOverlay.formType === 'textbox') && (
+                            <label className="block text-[10px] font-black text-slate-500 uppercase">
+                              Fill Color
+                              <input
+                                type="color"
+                                value={
+                                  selectedOverlay.fillColor && selectedOverlay.fillColor !== 'transparent'
+                                    ? selectedOverlay.fillColor
+                                    : '#ffffff'
+                                }
+                                onChange={(e) => handleUpdateOverlay(selectedOverlay.id, { fillColor: e.target.value })}
+                                className="mt-1 w-full h-8 rounded-lg border border-slate-300 cursor-pointer"
+                              />
+                            </label>
+                          )}
+                        </div>
+                      )}
+
+                      {(selectedOverlay.kind === 'shape' || selectedOverlay.kind === 'draw') && (
+                        <label className="block text-[10px] font-black text-slate-500 uppercase">
+                          Stroke Width ({selectedOverlay.strokeWidth || 2}px)
+                          <input
+                            type="range"
+                            min={1}
+                            max={10}
+                            step={0.5}
+                            value={selectedOverlay.strokeWidth || 2}
+                            onChange={(e) =>
+                              handleUpdateOverlay(selectedOverlay.id, { strokeWidth: Number(e.target.value) })
+                            }
+                            className="mt-1 w-full"
+                          />
+                        </label>
+                      )}
+
+                      <p className="text-[11px] text-slate-500 font-medium">
+                        Tip: Item ko drag karke move karein aur bottom-right purple dot se resize karein.
+                      </p>
+                    </div>
+                  ) : selectedBlock ? (
                     <div className="bg-white border-2 border-purple-300 rounded-2xl p-4 space-y-3 shadow-sm">
                       <div className="flex items-center justify-between gap-2">
                         <p className="text-xs font-black text-purple-700 uppercase">
@@ -1211,7 +1553,7 @@ export default function SmartPdfEditorApp() {
                             return (
                               <div
                                 key={b.id}
-                                onClick={() => handleSelectBlock(b)}
+                                onClick={() => { setSelectedOverlayId(null); handleSelectBlock(b); }}
                                 style={{
                                   left: `${b.x * zoom}px`,
                                   top: `${b.y * zoom}px`,
@@ -1241,8 +1583,29 @@ export default function SmartPdfEditorApp() {
                           })}
                         </div>
                       )}
+                      {currentRotation === 0 && (
+                        <OverlayCanvasLayer
+                          pageId={activePageId}
+                          zoom={zoom}
+                          activeTool={activeTool}
+                          overlays={pageOverlays}
+                          selectedOverlayId={selectedOverlayId}
+                          onSelectOverlay={(id) => {
+                            setSelectedOverlayId(id);
+                            if (id) setSelectedBlockId(null);
+                          }}
+                          onAddOverlay={handleAddOverlay}
+                          onUpdateOverlay={handleUpdateOverlay}
+                          onResetTool={() => setActiveTool('text')}
+                        />
+                      )}
                     </div>
                   </div>
+                  <SignaturePadModal
+                    open={signModalOpen}
+                    onClose={() => setSignModalOpen(false)}
+                    onSave={handleSaveSignatureOverlay}
+                  />
                 </section>
               </div>
             ) : (

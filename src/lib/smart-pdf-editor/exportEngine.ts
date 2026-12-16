@@ -1,3 +1,5 @@
+import { attachPdfLinkAnnotations, drawOverlaysOnCanvas } from './overlayRenderer';
+import type { OverlayItem, PageSlot } from './overlayTypes';
 import { PDFDocument } from 'pdf-lib';
 import { saveAs } from 'file-saver';
 import JSZip from 'jszip';
@@ -522,6 +524,71 @@ async function renderModeBHtmlToA4Canvases(htmlContent: string): Promise<HTMLCan
   }
 }
 
+async function renderSlotWithOverlaysToCanvas(
+  pdfDoc: any,
+  slot: PageSlot,
+  blocks: ExtractedTextBlock[],
+  overlays: OverlayItem[],
+  scale = 3.5
+): Promise<{ canvas: HTMLCanvasElement; widthPt: number; heightPt: number }> {
+  const slotOverlays = overlays.filter((o) => o.pageId === slot.id);
+
+  if (slot.sourcePageIndex === null) {
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      await document.fonts.ready;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.floor(slot.width * scale);
+    canvas.height = Math.floor(slot.height * scale);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas context unavailable.');
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const blankBlocks = blocks.filter(
+      (b) => b.pageId === slot.id && (b.edited || b.isUserAdded)
+    );
+    for (const b of blankBlocks) {
+      const x = b.x * scale;
+      const y = b.y * scale;
+      const w = Math.max(b.width * scale, 12 * scale);
+      const fontPx = b.fontSize * scale;
+      ctx.save();
+      ctx.font = `${b.italic ? 'italic ' : ''}${b.bold ? '700 ' : '400 '}${fontPx}px ${b.fontFamily}`;
+      ctx.fillStyle = b.color || '#000000';
+      ctx.textAlign = b.align || 'left';
+      ctx.textBaseline = 'top';
+      const drawX = b.align === 'center' ? x + w / 2 : b.align === 'right' ? x + w : x;
+      b.text.split('\n').forEach((ln, idx) => {
+        ctx.fillText(ln, drawX, y + idx * fontPx * 1.25);
+      });
+      ctx.restore();
+    }
+
+    if (slotOverlays.length > 0) {
+      await drawOverlaysOnCanvas(ctx, slotOverlays, scale);
+    }
+    return { canvas, widthPt: slot.width, heightPt: slot.height };
+  }
+
+  const slotBlocks = blocks.filter((b) =>
+    b.pageId ? b.pageId === slot.id : b.pageIndex === slot.sourcePageIndex
+  );
+  const res = await renderEditedPageToCanvas(
+    pdfDoc,
+    slot.sourcePageIndex,
+    slotBlocks,
+    slot.rotation,
+    scale
+  );
+  if (slotOverlays.length > 0 && slot.rotation === 0) {
+    const ctx = res.canvas.getContext('2d');
+    if (ctx) await drawOverlaysOnCanvas(ctx, slotOverlays, scale);
+  }
+  return res;
+}
+
 export async function exportDocumentAsPdf(params: {
   mode: EditorMode;
   originalBytes: Uint8Array | null;
@@ -531,8 +598,21 @@ export async function exportDocumentAsPdf(params: {
   pageIndices: number[];
   richHtml: string;
   fileName: string;
+  overlays?: OverlayItem[];
+  pageSlots?: PageSlot[];
 }) {
-  const { mode, originalBytes, pdfDoc, blocks, rotations, pageIndices, richHtml, fileName } = params;
+  const {
+    mode,
+    originalBytes,
+    pdfDoc,
+    blocks,
+    rotations,
+    pageIndices,
+    richHtml,
+    fileName,
+    overlays = [],
+    pageSlots,
+  } = params;
   const outDoc = await PDFDocument.create();
   const base = cleanBaseName(fileName);
 
@@ -553,21 +633,44 @@ export async function exportDocumentAsPdf(params: {
           .catch(() => null)
       : null;
 
-    for (const pageIndex of pageIndices) {
-      const rot = rotations[pageIndex] || 0;
-      const hasEdits = blocks.some(
-        (b) => b.pageIndex === pageIndex && (b.edited || b.isUserAdded)
-      );
+    const slotsToExport: PageSlot[] = pageIndices
+      .map((idx) => {
+        if (pageSlots && pageSlots[idx]) return pageSlots[idx];
+        return {
+          id: `orig-${idx}`,
+          sourcePageIndex: idx,
+          width: 595.28,
+          height: 841.89,
+          rotation: rotations[idx] || 0,
+        };
+      })
+      .filter(Boolean);
 
-      if (!hasEdits && rot === 0 && srcDoc && pageIndex < srcDoc.getPageCount()) {
-        const [copied] = await outDoc.copyPages(srcDoc, [pageIndex]);
+    for (const slot of slotsToExport) {
+      const slotOverlays = overlays.filter((o) => o.pageId === slot.id);
+      const isBlank = slot.sourcePageIndex === null;
+      const hasBlockEdits = blocks.some(
+        (b) =>
+          (b.pageId ? b.pageId === slot.id : b.pageIndex === slot.sourcePageIndex) &&
+          (b.edited || b.isUserAdded)
+      );
+      const hasEdits = isBlank || hasBlockEdits || slotOverlays.length > 0;
+
+      if (
+        !hasEdits &&
+        slot.rotation === 0 &&
+        srcDoc &&
+        slot.sourcePageIndex !== null &&
+        slot.sourcePageIndex < srcDoc.getPageCount()
+      ) {
+        const [copied] = await outDoc.copyPages(srcDoc, [slot.sourcePageIndex]);
         outDoc.addPage(copied);
       } else {
-        const { canvas, widthPt, heightPt } = await renderEditedPageToCanvas(
+        const { canvas, widthPt, heightPt } = await renderSlotWithOverlaysToCanvas(
           pdfDoc,
-          pageIndex,
+          slot,
           blocks,
-          rot,
+          overlays,
           3.5
         );
         const pngBytes = await canvasToPngBytes(canvas);
@@ -577,6 +680,7 @@ export async function exportDocumentAsPdf(params: {
             : await outDoc.embedJpg(await canvasToJpegBytes(canvas, 0.97));
         const page = outDoc.addPage([widthPt, heightPt]);
         page.drawImage(img, { x: 0, y: 0, width: widthPt, height: heightPt });
+        attachPdfLinkAnnotations(outDoc, page, slotOverlays, heightPt);
         canvas.width = 0;
         canvas.height = 0;
       }
@@ -595,8 +699,20 @@ export async function exportDocumentAsJpeg(params: {
   pageIndices: number[];
   richHtml: string;
   fileName: string;
+  overlays?: OverlayItem[];
+  pageSlots?: PageSlot[];
 }) {
-  const { mode, pdfDoc, blocks, rotations, pageIndices, richHtml, fileName } = params;
+  const {
+    mode,
+    pdfDoc,
+    blocks,
+    rotations,
+    pageIndices,
+    richHtml,
+    fileName,
+    overlays = [],
+    pageSlots,
+  } = params;
   const base = cleanBaseName(fileName);
   const canvases: Array<{ label: string; canvas: HTMLCanvasElement }> = [];
 
@@ -604,15 +720,20 @@ export async function exportDocumentAsJpeg(params: {
     const a4Canvases = await renderModeBHtmlToA4Canvases(richHtml);
     a4Canvases.forEach((c, i) => canvases.push({ label: `${base}_page_${i + 1}.jpg`, canvas: c }));
   } else {
-    for (const pageIndex of pageIndices) {
-      const { canvas } = await renderEditedPageToCanvas(
-        pdfDoc,
-        pageIndex,
-        blocks,
-        rotations[pageIndex] || 0,
-        3.5
-      );
-      canvases.push({ label: `${base}_page_${pageIndex + 1}.jpg`, canvas });
+    for (let i = 0; i < pageIndices.length; i++) {
+      const idx = pageIndices[i];
+      const slot: PageSlot =
+        pageSlots && pageSlots[idx]
+          ? pageSlots[idx]
+          : {
+              id: `orig-${idx}`,
+              sourcePageIndex: idx,
+              width: 595.28,
+              height: 841.89,
+              rotation: rotations[idx] || 0,
+            };
+      const { canvas } = await renderSlotWithOverlaysToCanvas(pdfDoc, slot, blocks, overlays, 3.5);
+      canvases.push({ label: `${base}_page_${idx + 1}.jpg`, canvas });
     }
   }
 
