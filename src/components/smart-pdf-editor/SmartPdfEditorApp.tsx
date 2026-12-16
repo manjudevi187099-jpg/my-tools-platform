@@ -1340,13 +1340,21 @@ export default function SmartPdfEditorApp() {
                 <ProToolsBar
                   activeTool={activeTool}
                   onSelectTool={(t) => {
+                    setPendingAsset(null);
+                    setDeleteImageMode(false);
                     setActiveTool(t);
                     if (t !== 'text') setSelectedBlockId(null);
                   }}
                   onAddTextBox={() => {
                     if (activeTool === 'text') handleAddTextBox();
                   }}
-                  onUploadImage={handleUploadImageOverlay}
+                  savedAssets={savedAssets}
+                  onUploadNewImage={(name, dataUrl, w, h) => void handleUploadNewImage(name, dataUrl, w, h)}
+                  onPickSavedAsset={handlePickSavedAsset}
+                  onDeleteSavedAsset={(id) => void handleDeleteSavedAssetItem(id)}
+                  onDeleteExistingImage={handleDeleteExistingImageAction}
+                  deleteImageMode={deleteImageMode}
+                  onOpenStampModal={() => setStampModalOpen(true)}
                   onOpenSignModal={() => setSignModalOpen(true)}
                   onUndo={handleUndo}
                   canUndo={historyIdx > 0 || overlayUndoStack.length > 0}
@@ -1361,10 +1369,36 @@ export default function SmartPdfEditorApp() {
                   onInsertBlankPage={handleInsertBlankPage}
                   isRestricted={isRestricted}
                 />
-                {activeTool !== 'text' && (
+                {pendingAsset && (
+                  <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-bold text-emerald-900 bg-emerald-100/80 rounded-xl px-3 py-1.5">
+                    <span>
+                      Drop Mode: <strong>{pendingAsset.name || pendingAsset.kind}</strong> cursor par hai - PDF par jahan lagana hai wahan click karein (Esc to cancel).
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPendingAsset(null)}
+                      className="px-2.5 py-0.5 rounded-lg bg-emerald-700 text-white text-[10px] font-black"
+                    >
+                      Cancel Drop
+                    </button>
+                  </div>
+                )}
+                {deleteImageMode && (
+                  <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-bold text-red-900 bg-red-100/80 rounded-xl px-3 py-1.5">
+                    <span>Delete Image Mode ON - kisi bhi placed image par click karke delete karein.</span>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteImageMode(false)}
+                      className="px-2.5 py-0.5 rounded-lg bg-red-700 text-white text-[10px] font-black"
+                    >
+                      Exit Delete Mode
+                    </button>
+                  </div>
+                )}
+                {!pendingAsset && !deleteImageMode && activeTool !== 'text' && (
                   <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-bold text-sky-900 bg-sky-100/80 rounded-xl px-3 py-1.5">
                     <span>
-                      Active Tool: <strong className="uppercase">{activeTool}</strong> — PDF page par click ya drag karein.
+                      Active Tool: <strong className="uppercase">{activeTool}</strong> - PDF page par click ya drag karein.
                     </span>
                     <button
                       type="button"
