@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   AlignCenter,
@@ -61,6 +61,7 @@ import ProToolsBar from './ProToolsBar';
 import OverlayCanvasLayer from './OverlayCanvasLayer';
 import SignaturePadModal from './SignaturePadModal';
 import StampCreatorModal from './StampCreatorModal';
+import PdfPageCard from './PdfPageCard';
 import {
   deleteSavedAsset,
   listSavedAssets,
@@ -139,6 +140,11 @@ export default function SmartPdfEditorApp() {
   const [pageSlots, setPageSlots] = useState<PageSlot[]>([]);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const canvasMapRef = useRef<Record<string, HTMLCanvasElement | null>>({});
+  const ocrSessionRef = useRef(0);
+  const registerPageCanvas = useCallback((pageId: string, el: HTMLCanvasElement | null) => {
+    canvasMapRef.current[pageId] = el;
+  }, []);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isRestricted = Boolean(analysis?.isRestrictedCredential);
@@ -390,6 +396,12 @@ export default function SmartPdfEditorApp() {
       if (password) {
         setStatusNotice('PDF unlock ho gayi hai. Export karne par unlocked copy download hogi.');
       }
+      if (report.scannedPages.length > 0 && !report.isRestrictedCredential) {
+        setStatusNotice(
+          `${report.scannedPages.length} scanned page(s) detect hue — Fast Parallel OCR background mein shuru ho gaya hai.`
+        );
+        void runParallelOcrForDoc(doc, report, report.scannedPages, 'hin+eng');
+      }
     } catch (err: any) {
       if (err?.code === 'NEED_PASSWORD' || err?.code === 'INCORRECT_PASSWORD') {
         setPendingLockedFile({ file, bytes });
@@ -445,7 +457,7 @@ export default function SmartPdfEditorApp() {
     const sampled =
       !selectedBlock.edited && !selectedBlock.isUserAdded
         ? sampleBlockColorsFromCanvas(
-            canvasRef.current,
+            canvasMapRef.current[selectedBlock.pageId || activePageId] || canvasRef.current,
             selectedBlock.x,
             selectedBlock.y,
             selectedBlock.width,
@@ -582,11 +594,15 @@ export default function SmartPdfEditorApp() {
     }
   };
 
-  const handleSelectBlock = (blk: ExtractedTextBlock) => {
+  const handleSelectBlock = (blk: ExtractedTextBlock, pageId?: string, slotIndex?: number) => {
+    if (typeof slotIndex === 'number' && slotIndex !== currentPage) {
+      setCurrentPage(slotIndex);
+    }
     setSelectedBlockId(blk.id);
-    if (!blk.edited && !blk.isUserAdded && canvasRef.current) {
+    const targetCanvas = canvasMapRef.current[pageId || blk.pageId || activePageId] || canvasRef.current;
+    if (!blk.edited && !blk.isUserAdded && targetCanvas) {
       const sampled = sampleBlockColorsFromCanvas(
-        canvasRef.current,
+        targetCanvas,
         blk.x,
         blk.y,
         blk.width,
@@ -606,42 +622,77 @@ export default function SmartPdfEditorApp() {
     }
   };
 
-  const handleRunOcr = async (pages: number[], lang: OcrLang) => {
-    if (!pdfDoc || !analysis || pages.length === 0) return;
-    if (isRestricted) {
+  const runParallelOcrForDoc = async (
+    targetDoc: any,
+    targetReport: DocumentAnalysis,
+    pages: number[],
+    lang: OcrLang
+  ) => {
+    if (!targetDoc || !targetReport || pages.length === 0) return;
+    if (targetReport.isRestrictedCredential) {
       setErrorMsg('Official government credential par OCR editing restricted hai.');
       return;
     }
+    const sessionId = ++ocrSessionRef.current;
     setErrorMsg(null);
-    setStatusNotice(null);
-    setPendingLockedFile(null);
-    setPdfPassword('');
-    setPasswordError(null);
     setOcrRunning(true);
-    setOcrProgress({ pageNumber: 1, totalPages: pages.length, status: 'OCR model load ho raha hai...', progress: 5 });
+    setShowTextBoxes(true);
+    setOcrProgress({
+      pageNumber: 1,
+      totalPages: pages.length,
+      status: `Fast Parallel OCR shuru ho raha hai (${pages.length} page)...`,
+      progress: 5,
+    });
 
     try {
-      const res = await runOcrOnPdfPages(pdfDoc, pages, lang, (info) => setOcrProgress(info));
-      const targetSet = new Set(pages);
-      const kept = blocks.filter((b) => !targetSet.has(b.pageIndex));
-      const merged = [...kept, ...res.blocks];
+      const res = await runOcrOnPdfPages(
+        targetDoc,
+        pages,
+        lang,
+        (info) => {
+          if (ocrSessionRef.current === sessionId) setOcrProgress(info);
+        },
+        (donePageIdx, doneBlocks) => {
+          if (ocrSessionRef.current !== sessionId) return;
+          setBlocks((prev) => [
+            ...prev.filter((b) => b.pageIndex !== donePageIdx),
+            ...doneBlocks,
+          ]);
+        },
+        () => ocrSessionRef.current !== sessionId
+      );
 
-      commitBlocks(merged);
-      setRichHtml(buildHtmlFromBlocks(merged, analysis.pageCount));
+      if (ocrSessionRef.current !== sessionId) return;
+
+      const targetSet = new Set(pages);
+      setBlocks((prev) => {
+        const kept = prev.filter((b) => !targetSet.has(b.pageIndex));
+        const merged = [...kept, ...res.blocks];
+        setRichHtml(buildHtmlFromBlocks(merged, targetReport.pageCount));
+        return merged;
+      });
       setLastOcrSummary({
         avgConfidence: res.avgConfidence,
         lineCount: res.lineCount,
         lowConfidenceCount: res.lowConfidenceCount,
       });
-      setShowTextBoxes(true);
       setStatusNotice(
-        `OCR complete: ${res.lineCount} lines extract hui (Avg Confidence: ${res.avgConfidence}%). Kisi bhi box par click karke text sudharein.`
+        `Fast OCR complete: ${res.lineCount} lines ready (Avg Confidence: ${res.avgConfidence}%). Kisi bhi box par click karke edit karein.`
       );
     } catch (err: any) {
-      setErrorMsg(err?.message || 'OCR process fail ho gaya. Internet connection check karke dobara try karein.');
+      if (ocrSessionRef.current === sessionId) {
+        setErrorMsg(err?.message || 'OCR process fail ho gaya. Internet connection check karke dobara try karein.');
+      }
     } finally {
-      setOcrRunning(false);
+      if (ocrSessionRef.current === sessionId) {
+        setOcrRunning(false);
+      }
     }
+  };
+
+  const handleRunOcr = async (pages: number[], lang: OcrLang) => {
+    if (!pdfDoc || !analysis) return;
+    await runParallelOcrForDoc(pdfDoc, analysis, pages, lang);
   };
 
   const handleExport = async (format: 'pdf' | 'jpeg' | 'docx', pageIndices: number[]) => {
@@ -712,6 +763,79 @@ export default function SmartPdfEditorApp() {
       ...prev,
       [currentPage]: (((prev[currentPage] || 0) + delta) % 360 + 360) % 360,
     }));
+  };
+
+  const handleRotateSlotPage = (slotIdx: number, delta: number) => {
+    setPageSlots((prev) =>
+      prev.map((slot, idx) =>
+        idx === slotIdx
+          ? { ...slot, rotation: (((slot.rotation || 0) + delta) % 360 + 360) % 360 }
+          : slot
+      )
+    );
+    setRotations((prev) => ({
+      ...prev,
+      [slotIdx]: (((prev[slotIdx] || 0) + delta) % 360 + 360) % 360,
+    }));
+  };
+
+  const handleDeleteSlotPage = (slotIdx: number) => {
+    if (pageSlots.length <= 1) return;
+    const removedId = pageSlots[slotIdx]?.id;
+    const nextSlots = pageSlots.filter((_, idx) => idx !== slotIdx);
+    setPageSlots(nextSlots);
+    if (removedId) {
+      setOverlays((prev) => prev.filter((o) => o.pageId !== removedId));
+    }
+    setCurrentPage((p) => Math.min(p, nextSlots.length - 1));
+    setSelectedBlockId(null);
+    setSelectedOverlayId(null);
+    setStatusNotice(`Page ${slotIdx + 1} delete ho gaya.`);
+  };
+
+  const handleInsertBlankPageAfter = (slotIdx: number) => {
+    const refSlot = pageSlots[slotIdx] || activeSlot;
+    const newSlot: PageSlot = {
+      id: `blank-${Date.now()}`,
+      sourcePageIndex: null,
+      width: refSlot?.width || 595.28,
+      height: refSlot?.height || 841.89,
+      rotation: 0,
+    };
+    const insertAt = slotIdx + 1;
+    setPageSlots((prev) => [...prev.slice(0, insertAt), newSlot, ...prev.slice(insertAt)]);
+    setCurrentPage(insertAt);
+    setSelectedBlockId(null);
+    setSelectedOverlayId(null);
+    setStatusNotice(`Blank Page ${insertAt + 1} insert ho gaya.`);
+  };
+
+  const handlePlacePendingAssetOnPage = (
+    x: number,
+    y: number,
+    targetPageId: string,
+    slotIdx: number
+  ) => {
+    if (!pendingAsset) return;
+    setCurrentPage(slotIdx);
+    handleAddOverlay({
+      id: `ov-${pendingAsset.kind}-${Date.now()}`,
+      pageId: targetPageId,
+      kind: pendingAsset.kind,
+      x,
+      y,
+      width: pendingAsset.width,
+      height: pendingAsset.height,
+      color: '#111827',
+      opacity: 1,
+      rotation: 0,
+      borderRadius: 0,
+      lockAspect: true,
+      imageDataUrl: pendingAsset.dataUrl,
+    });
+    setPendingAsset(null);
+    setActiveTool('text');
+    setStatusNotice('Placed! 8 blue handles se resize karein, upar wale knob se rotate karein ya drag karke move karein.');
   };
 
   const handleDeleteCurrentPage = () => {
@@ -1336,7 +1460,7 @@ export default function SmartPdfEditorApp() {
             />
 
             {mode === 'layout' && (
-              <div className="bg-slate-50/90 border border-slate-200 rounded-2xl p-3 space-y-2">
+              <div className="sticky top-2 z-30 bg-white/95 backdrop-blur-sm border border-slate-200 rounded-2xl p-3 space-y-2 shadow-sm">
                 <ProToolsBar
                   activeTool={activeTool}
                   onSelectTool={(t) => {
@@ -1428,7 +1552,7 @@ export default function SmartPdfEditorApp() {
             {mode === 'layout' ? (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
                 {/* Left Panel: Selected Block Editor + Document Analysis */}
-                <aside className={`${showMobileInfo || selectedBlock || selectedOverlay ? 'block' : 'hidden'} lg:block lg:col-span-4 space-y-4`}>
+                <aside className={`${showMobileInfo || selectedBlock || selectedOverlay ? 'block' : 'hidden'} lg:block lg:col-span-4 space-y-4 lg:sticky lg:top-28 lg:max-h-[calc(100vh-8rem)] lg:overflow-y-auto`}>
                   {selectedOverlay ? (
                     <div className="bg-white border-2 border-sky-300 rounded-2xl p-4 space-y-3 shadow-sm">
                       <div className="flex items-center justify-between gap-2">
@@ -1869,58 +1993,46 @@ export default function SmartPdfEditorApp() {
 
                 {/* Interactive Mode A PDF Canvas */}
                 <section className="lg:col-span-8">
-                  <div className="bg-slate-200/80 border border-slate-300 rounded-2xl p-3 sm:p-5 overflow-auto min-h-[540px] flex justify-center">
-                    <div className="relative inline-block bg-white shadow-lg">
-                      <canvas ref={canvasRef} className="block" />
-                      {currentRotation === 0 && (
-                        <div className="absolute inset-0">
-                          {pageBlocks.map((b) => {
-                            const isSelected = selectedBlockId === b.id;
-                            const showLiveOverlay = b.edited || b.isUserAdded;
-                            if (!showTextBoxes && !showLiveOverlay) return null;
-                            return (
-                              <div
-                                key={b.id}
-                                onClick={() => { setSelectedOverlayId(null); handleSelectBlock(b); }}
-                                style={{
-                                  left: `${b.x * zoom}px`,
-                                  top: `${b.y * zoom}px`,
-                                  minWidth: `${b.width * zoom}px`,
-                                  minHeight: `${b.height * zoom}px`,
-                                  backgroundColor: showLiveOverlay ? b.bgColor : 'transparent',
-                                  color: b.color,
-                                  fontFamily: b.fontFamily,
-                                  fontSize: `${b.fontSize * zoom}px`,
-                                  fontWeight: b.bold ? 700 : 400,
-                                  fontStyle: b.italic ? 'italic' : 'normal',
-                                  textDecoration: b.underline ? 'underline' : 'none',
-                                  textAlign: b.align,
-                                  lineHeight: 1.2,
-                                }}
-                                className={`absolute cursor-pointer px-0.5 rounded-sm whitespace-pre-wrap select-none transition-shadow ${
-                                  isSelected
-                                    ? 'ring-2 ring-purple-600 z-20'
-                                    : showTextBoxes
-                                      ? (b.source === 'ocr' && (b.confidence ?? 100) < 75 ? 'border border-dashed border-amber-500 bg-amber-400/10 hover:border-purple-500 z-10' : 'border border-dashed border-sky-400/70 hover:border-purple-500 z-10')
-                                      : 'z-10'
-                                }`}
-                              >
-                                {showLiveOverlay ? b.text : ''}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                      {currentRotation === 0 && (
-                        <OverlayCanvasLayer
-                          pageId={activePageId}
+                  <div className="bg-slate-200/80 border border-slate-300 rounded-2xl p-3 sm:p-5 overflow-x-auto min-h-[540px] flex flex-col items-center gap-8">
+                    {(pageSlots.length > 0 ? pageSlots : activeSlot ? [activeSlot] : []).map((slot, slotIdx) => {
+                      const slotBlocks = blocks.filter((b) =>
+                        b.pageId
+                          ? b.pageId === slot.id
+                          : slot.sourcePageIndex !== null && b.pageIndex === slot.sourcePageIndex
+                      );
+                      const slotOverlays = overlays.filter((o) => o.pageId === slot.id);
+                      const isScanned =
+                        slot.sourcePageIndex !== null &&
+                        analysis.scannedPages.includes(slot.sourcePageIndex);
+
+                      return (
+                        <PdfPageCard
+                          key={slot.id}
+                          slot={slot}
+                          slotIndex={slotIdx}
+                          totalPages={totalPagesCount}
+                          isActivePage={currentPage === slotIdx}
+                          pdfDoc={pdfDoc}
                           zoom={zoom}
-                          activeTool={activeTool}
-                          overlays={pageOverlays}
+                          pageBlocks={slotBlocks}
+                          pageOverlays={slotOverlays}
+                          showTextBoxes={showTextBoxes}
+                          selectedBlockId={selectedBlockId}
                           selectedOverlayId={selectedOverlayId}
+                          activeTool={activeTool}
                           pendingAsset={pendingAsset}
                           deleteImageMode={deleteImageMode}
-                          onSelectOverlay={(id) => {
+                          isScannedPage={isScanned}
+                          ocrRunning={ocrRunning}
+                          isRestricted={isRestricted}
+                          onRegisterCanvas={registerPageCanvas}
+                          onActivatePage={(idx) => setCurrentPage(idx)}
+                          onSelectBlock={(blk, pid, idx) => {
+                            setSelectedOverlayId(null);
+                            handleSelectBlock(blk, pid, idx);
+                          }}
+                          onSelectOverlay={(id, idx) => {
+                            setCurrentPage(idx);
                             setSelectedOverlayId(id);
                             if (id) setSelectedBlockId(null);
                           }}
@@ -1929,11 +2041,17 @@ export default function SmartPdfEditorApp() {
                           onDeleteOverlay={handleDeleteOverlayById}
                           onDuplicateOverlay={handleDuplicateOverlayById}
                           onRemoveWhiteBg={(id) => void handleRemoveWhiteBgById(id)}
-                          onPlacePendingAsset={handlePlacePendingAsset}
+                          onPlacePendingAsset={handlePlacePendingAssetOnPage}
                           onResetTool={() => setActiveTool('text')}
+                          onZoomIn={() => setZoom((z) => Math.min(2.2, +(z + 0.15).toFixed(2)))}
+                          onZoomOut={() => setZoom((z) => Math.max(0.5, +(z - 0.15).toFixed(2)))}
+                          onRotatePage={handleRotateSlotPage}
+                          onDeletePage={handleDeleteSlotPage}
+                          onInsertBlankPageAfter={handleInsertBlankPageAfter}
+                          onRunSinglePageOcr={(srcIdx) => void handleRunOcr([srcIdx], 'hin+eng')}
                         />
-                      )}
-                    </div>
+                      );
+                    })}
                   </div>
                   <SignaturePadModal
                     open={signModalOpen}

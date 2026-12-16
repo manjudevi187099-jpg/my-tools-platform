@@ -17,6 +17,13 @@ export interface OcrRunResult {
   lowConfidenceCount: number;
 }
 
+const FAST_TESSDATA_URL = 'https://tessdata.projectnaptha.com/4.0.0_fast';
+
+let cachedPoolLang = '';
+let cachedPoolWorkers: any[] = [];
+let cachedLineWorker: any = null;
+let cachedLineLang = '';
+
 function enhanceTextForOcr(canvas: HTMLCanvasElement, cleanLightBg = true) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
@@ -24,7 +31,6 @@ function enhanceTextForOcr(canvas: HTMLCanvasElement, cleanLightBg = true) {
   const imgData = ctx.getImageData(0, 0, w, h);
   const d = imgData.data;
 
-  // Detect dark-background header bars using dominant interior luminance
   const bins = new Int32Array(16);
   for (let y = 2; y < h - 2; y += 2) {
     for (let x = 2; x < w - 2; x += 2) {
@@ -42,7 +48,6 @@ function enhanceTextForOcr(canvas: HTMLCanvasElement, cleanLightBg = true) {
   for (let i = 0; i < d.length; i += 4) {
     let gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
     if (invert) gray = 255 - gray;
-    // Keep thin Devanagari matras dark & crisp, while whitening light gray table fills
     let out: number;
     if (cleanLightBg && gray >= 218) {
       out = 255;
@@ -101,106 +106,190 @@ function extractLinesFromTesseractData(data: any): Array<{
   return lines;
 }
 
+async function createFastWorker(lang: OcrLang): Promise<any> {
+  const { createWorker } = await import('tesseract.js');
+  try {
+    const w: any = await createWorker(lang, 1, {
+      langPath: FAST_TESSDATA_URL,
+    });
+    await w.setParameters({
+      preserve_interword_spaces: '1',
+    });
+    return w;
+  } catch {
+    const w: any = await createWorker(lang, 1);
+    await w.setParameters({
+      preserve_interword_spaces: '1',
+    });
+    return w;
+  }
+}
+
+async function getParallelWorkerPool(lang: OcrLang, desiredCount: number): Promise<any[]> {
+  if (cachedPoolLang !== lang && cachedPoolWorkers.length > 0) {
+    await Promise.all(cachedPoolWorkers.map((w) => w.terminate().catch(() => {})));
+    cachedPoolWorkers = [];
+  }
+  cachedPoolLang = lang;
+
+  const missing = desiredCount - cachedPoolWorkers.length;
+  if (missing > 0) {
+    const created = await Promise.all(
+      Array.from({ length: missing }, () => createFastWorker(lang))
+    );
+    cachedPoolWorkers = [...cachedPoolWorkers, ...created];
+  }
+  return cachedPoolWorkers.slice(0, desiredCount);
+}
+
 export async function runOcrOnPdfPages(
   pdfDoc: any,
   pageIndices: number[],
   lang: OcrLang,
-  onProgress?: (info: OcrProgressInfo) => void
+  onProgress?: (info: OcrProgressInfo) => void,
+  onPageDone?: (pageIndex: number, pageBlocks: ExtractedTextBlock[]) => void,
+  shouldCancel?: () => boolean
 ): Promise<OcrRunResult> {
-  const { createWorker } = await import('tesseract.js');
-  const ocrScale = 2.4;
-  let activePageIdx = 0;
+  const total = pageIndices.length;
+  if (total === 0) {
+    return { blocks: [], avgConfidence: 0, lineCount: 0, lowConfidenceCount: 0 };
+  }
 
-  const worker: any = await createWorker(lang, 1, {
-    logger: (m: any) => {
-      if (!onProgress) return;
-      onProgress({
-        pageNumber: activePageIdx + 1,
-        totalPages: pageIndices.length,
-        status: m?.status || 'Processing OCR...',
-        progress: Math.round(Number(m?.progress || 0) * 100),
-      });
-    },
+  const hwCores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
+  const maxWorkers = Math.max(2, Math.min(4, Math.floor(hwCores / 2) || 2));
+  const poolSize = Math.min(total, maxWorkers);
+  const ocrScale = 1.85;
+
+  onProgress?.({
+    pageNumber: 1,
+    totalPages: total,
+    status: `Fast OCR (${poolSize}x parallel) load ho raha hai...`,
+    progress: 8,
   });
 
+  const workers = await getParallelWorkerPool(lang, poolSize);
   const extractedBlocks: ExtractedTextBlock[] = [];
   let confSum = 0;
   let lowConfCount = 0;
+  let nextQueueIdx = 0;
+  let completedCount = 0;
 
-  try {
-    for (let i = 0; i < pageIndices.length; i++) {
-      activePageIdx = i;
-      const pageIndex = pageIndices[i];
-      onProgress?.({
-        pageNumber: i + 1,
-        totalPages: pageIndices.length,
-        status: `Rendering Page ${pageIndex + 1} for OCR...`,
-        progress: 10,
-      });
-
+  // Serialize PDF.js canvas rendering while running Tesseract recognition 100% in parallel
+  let renderChain: Promise<void> = Promise.resolve();
+  const renderPageForOcr = (pageIndex: number): Promise<HTMLCanvasElement | null> => {
+    const task = renderChain.then(async () => {
+      if (shouldCancel?.()) return null;
       const page = await pdfDoc.getPage(pageIndex + 1);
       const viewport = page.getViewport({ scale: ocrScale });
-
       const canvas = document.createElement('canvas');
       canvas.width = Math.floor(viewport.width);
       canvas.height = Math.floor(viewport.height);
       const ctx = canvas.getContext('2d');
-      if (!ctx) continue;
-
+      if (!ctx) return null;
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       await page.render({ canvasContext: ctx, viewport }).promise;
       enhanceTextForOcr(canvas, false);
+      return canvas;
+    });
+    renderChain = task.then(
+      () => undefined,
+      () => undefined
+    );
+    return task;
+  };
 
-      const res = await worker.recognize(canvas, {}, { text: true, blocks: true });
-      const data = res?.data || {};
-      const lines = extractLinesFromTesseractData(data);
+  const runWorkerLoop = async (worker: any) => {
+    while (true) {
+      if (shouldCancel?.()) break;
+      const qIdx = nextQueueIdx++;
+      if (qIdx >= total) break;
+      const pageIndex = pageIndices[qIdx];
 
-      lines.forEach((ln, idx) => {
-        const cleanText = cleanSingleLineOcrOutput(ln.text);
-        if (!cleanText) return;
-        const x = Math.max(0, ln.bbox.x0 / ocrScale);
-        const y = Math.max(0, ln.bbox.y0 / ocrScale);
-        const width = Math.max(16, (ln.bbox.x1 - ln.bbox.x0) / ocrScale);
-        const height = Math.max(12, (ln.bbox.y1 - ln.bbox.y0) / ocrScale);
-        const fontSize = Math.max(8, Math.min(48, Math.round(height * 0.78)));
-        const conf = Math.round(ln.confidence);
-
-        confSum += conf;
-        if (conf < 75) lowConfCount++;
-
-        extractedBlocks.push({
-          id: `ocr-p${pageIndex + 1}-${idx}-${Date.now()}`,
-          pageIndex,
-          rawText: cleanText,
-          text: cleanText,
-          x,
-          y,
-          width,
-          height,
-          fontSize,
-          fontName: 'OCR Extracted',
-          fontFamily: EDITOR_FONT_FAMILIES[0].value,
-          color: '#111827',
-          bgColor: '#ffffff',
-          bold: false,
-          italic: false,
-          underline: false,
-          align: 'left',
-          isLegacyHindi: false,
-          edited: false,
-          isUserAdded: false,
-          source: 'ocr',
-          confidence: conf,
-        });
+      onProgress?.({
+        pageNumber: Math.min(total, completedCount + 1),
+        totalPages: total,
+        status: `Parallel OCR (${poolSize}x): Page ${pageIndex + 1} scan ho raha hai (${completedCount}/${total} ready)`,
+        progress: Math.max(12, Math.min(96, Math.round(((completedCount + 0.3) / total) * 100))),
       });
 
-      canvas.width = 0;
-      canvas.height = 0;
+      const canvas = await renderPageForOcr(pageIndex);
+      if (!canvas || shouldCancel?.()) {
+        if (canvas) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+        break;
+      }
+
+      try {
+        const res = await worker.recognize(canvas, {}, { text: true, blocks: true });
+        const lines = extractLinesFromTesseractData(res?.data || {});
+        const pageBlocks: ExtractedTextBlock[] = [];
+        const stamp = Date.now();
+
+        lines.forEach((ln, idx) => {
+          const cleanText = cleanSingleLineOcrOutput(ln.text);
+          if (!cleanText) return;
+          const x = Math.max(0, ln.bbox.x0 / ocrScale);
+          const y = Math.max(0, ln.bbox.y0 / ocrScale);
+          const width = Math.max(16, (ln.bbox.x1 - ln.bbox.x0) / ocrScale);
+          const height = Math.max(12, (ln.bbox.y1 - ln.bbox.y0) / ocrScale);
+          const fontSize = Math.max(8, Math.min(48, Math.round(height * 0.78)));
+          const conf = Math.round(ln.confidence);
+
+          confSum += conf;
+          if (conf < 75) lowConfCount++;
+
+          pageBlocks.push({
+            id: `ocr-p${pageIndex + 1}-${idx}-${stamp}`,
+            pageIndex,
+            rawText: cleanText,
+            text: cleanText,
+            x,
+            y,
+            width,
+            height,
+            fontSize,
+            fontName: 'OCR Extracted',
+            fontFamily: EDITOR_FONT_FAMILIES[0].value,
+            color: '#111827',
+            bgColor: '#ffffff',
+            bold: false,
+            italic: false,
+            underline: false,
+            align: 'left',
+            isLegacyHindi: false,
+            edited: false,
+            isUserAdded: false,
+            source: 'ocr',
+            confidence: conf,
+          });
+        });
+
+        extractedBlocks.push(...pageBlocks);
+        completedCount++;
+
+        if (!shouldCancel?.()) {
+          onPageDone?.(pageIndex, pageBlocks);
+          onProgress?.({
+            pageNumber: completedCount,
+            totalPages: total,
+            status:
+              completedCount >= total
+                ? `All ${total} pages ready!`
+                : `Parallel OCR (${poolSize}x): ${completedCount}/${total} pages ready`,
+            progress: Math.round((completedCount / total) * 100),
+          });
+        }
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
     }
-  } finally {
-    await worker.terminate().catch(() => {});
-  }
+  };
+
+  await Promise.all(workers.map((w) => runWorkerLoop(w)));
 
   const lineCount = extractedBlocks.length;
   return {
@@ -210,9 +299,6 @@ export async function runOcrOnPdfPages(
     lowConfidenceCount: lowConfCount,
   };
 }
-
-let cachedLineWorker: any = null;
-let cachedLineLang = '';
 
 function eraseTableBordersAndBleed(canvas: HTMLCanvasElement) {
   const ctx = canvas.getContext('2d');
@@ -237,7 +323,6 @@ function eraseTableBordersAndBleed(canvas: HTMLCanvasElement) {
     }
   };
 
-  // 1. Erase ONLY true full-height vertical table border lines (>= 88% height) on outer 14px
   const sideLimit = Math.min(14, Math.floor(w * 0.06));
   const checkAndClearVertBorder = (x: number) => {
     let dark = 0;
@@ -249,7 +334,6 @@ function eraseTableBordersAndBleed(canvas: HTMLCanvasElement) {
   for (let x = 0; x < sideLimit; x++) checkAndClearVertBorder(x);
   for (let x = w - 1; x >= w - sideLimit; x--) checkAndClearVertBorder(x);
 
-  // 2. Erase ONLY true horizontal table gridlines (>= 65% width) in top/bottom 25%
   const band = Math.floor(h * 0.25);
   const rowInk = new Int32Array(h);
   for (let y = 0; y < h; y++) {
@@ -265,7 +349,6 @@ function eraseTableBordersAndBleed(canvas: HTMLCanvasElement) {
     }
   }
 
-  // 3. Erase adjacent-line bleed ONLY if touching very edge AND separated by a white gap
   const maxBleed = Math.floor(h * 0.22);
   if (rowInk[0] > 0) {
     let gapAt = -1;
@@ -383,7 +466,6 @@ export async function ocrSingleBlockFromPdf(
   fCtx.fillRect(0, 0, fullCanvas.width, fullCanvas.height);
   await page.render({ canvasContext: fCtx, viewport }).promise;
 
-  // Generous vertical padding keeps Hindi top/bottom matras (u, ra, bindu) 100% intact
   const padLeft = 1.8 * renderScale;
   const padRight = 3.0 * renderScale;
   const padTop = 2.6 * renderScale;
@@ -449,7 +531,6 @@ export async function ocrSingleBlockFromPdf(
     }
     let cleaned = preserveCleanAsciiTail(block.rawText || '', cleanSingleLineOcrOutput(bestRaw));
 
-    // Preserve numeric row prefix (e.g. "1. ", "2. ") from PDF rawText if OCR dropped it
     const rawPfx = (block.rawText || '').trim().match(/^(\d+[.)])\s+/);
     if (rawPfx && cleaned && !/^\d+[.)]\s*/.test(cleaned)) {
       cleaned = `${rawPfx[1]} ${cleaned}`;
