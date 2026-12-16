@@ -15,6 +15,7 @@ export interface ExtractedTextBlock {
   text: string;
   x: number;
   y: number;
+  baselineY?: number;
   width: number;
   height: number;
   fontSize: number;

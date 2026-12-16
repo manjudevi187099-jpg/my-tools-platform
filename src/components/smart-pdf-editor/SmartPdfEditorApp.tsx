@@ -303,7 +303,7 @@ export default function SmartPdfEditorApp() {
 
     const next = blocks.map((b) =>
       b.id === selectedBlock.id
-        ? { ...b, bgColor: sampled.bgColor, color: sampled.textColor, bold: b.bold || sampled.isBold, ...patch, edited: true }
+        ? { ...b, bgColor: sampled.bgColor, color: sampled.textColor, bold: b.bold || sampled.isBold, ...patch, baselineY: patch.y !== undefined && b.baselineY !== undefined ? b.baselineY + (patch.y - b.y) : b.baselineY, edited: true }
         : b
     );
     if (recordHistory) commitBlocks(next);

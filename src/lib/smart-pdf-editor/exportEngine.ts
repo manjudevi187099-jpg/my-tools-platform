@@ -142,13 +142,106 @@ function findSafeRightEdge(
   return Math.max(x + w, limit);
 }
 
+function findTableBorderBounds(
+  ctx: CanvasRenderingContext2D,
+  canvasW: number,
+  canvasH: number,
+  x: number,
+  w: number,
+  baselineY: number,
+  fontPx: number,
+  bgColor: string,
+  scale: number
+): { safeLeft: number; safeTop: number; safeBottom: number } {
+  const [bgR, bgG, bgB] = hexToRgb(bgColor);
+  const isBorderPx = (r: number, g: number, b: number) =>
+    Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB) >= 75;
+
+  // 1. Protect left vertical table border (checks a taller vertical strip above & below text)
+  let safeLeft = Math.max(0, x - 0.8 * scale);
+  const vTop = Math.max(0, Math.floor(baselineY - fontPx * 1.7));
+  const vBot = Math.min(canvasH - 1, Math.ceil(baselineY + fontPx * 0.9));
+  const vH = vBot - vTop;
+  const vScanL = Math.max(0, Math.floor(x - 4 * scale));
+  const vScanR = Math.min(canvasW - 1, Math.ceil(x + 2 * scale));
+  if (vH > 6 && vScanR > vScanL) {
+    try {
+      const vw = vScanR - vScanL;
+      const d = ctx.getImageData(vScanL, vTop, vw, vH).data;
+      for (let cx = vw - 1; cx >= 0; cx--) {
+        let dark = 0;
+        for (let cy = 0; cy < vH; cy++) {
+          const i = (cy * vw + cx) * 4;
+          if (isBorderPx(d[i], d[i + 1], d[i + 2])) dark++;
+        }
+        if (dark / vH >= 0.72) {
+          safeLeft = Math.max(safeLeft, vScanL + cx + 1.5);
+          break;
+        }
+      }
+    } catch {}
+  }
+
+  // 2. Protect top & bottom horizontal table borders while allowing full Hindi matra cleanup
+  const desiredTop = Math.max(0, baselineY - fontPx * 1.22);
+  const desiredBottom = Math.min(canvasH - 1, baselineY + fontPx * 0.36);
+  let safeTop = desiredTop;
+  let safeBottom = desiredBottom;
+
+  const hScanL = Math.max(0, Math.floor(x - 24 * scale));
+  const hScanR = Math.min(canvasW - 1, Math.ceil(x + Math.max(w, fontPx * 4) + 24 * scale));
+  const hW = hScanR - hScanL;
+  const bandTop = Math.max(0, Math.floor(baselineY - fontPx * 1.5));
+  const bandBot = Math.min(canvasH - 1, Math.ceil(baselineY + fontPx * 0.65));
+  const bandH = bandBot - bandTop;
+
+  if (hW > 20 && bandH > 6) {
+    try {
+      const d = ctx.getImageData(hScanL, bandTop, hW, bandH).data;
+      const isHorizLine = (cy: number) => {
+        let dark = 0;
+        const off = cy * hW * 4;
+        for (let cx = 0; cx < hW; cx += 2) {
+          const i = off + cx * 4;
+          if (isBorderPx(d[i], d[i + 1], d[i + 2])) dark++;
+        }
+        return dark / (hW / 2) >= 0.62;
+      };
+
+      const midUp = Math.min(bandH - 1, Math.floor(baselineY - fontPx * 0.72) - bandTop);
+      for (let cy = midUp; cy >= 0; cy--) {
+        if (isHorizLine(cy)) {
+          safeTop = Math.max(safeTop, bandTop + cy + 1.5);
+          break;
+        }
+      }
+      const midDown = Math.max(0, Math.ceil(baselineY + fontPx * 0.1) - bandTop);
+      for (let cy = midDown; cy < bandH; cy++) {
+        if (isHorizLine(cy)) {
+          safeBottom = Math.min(safeBottom, bandTop + cy - 1.5);
+          break;
+        }
+      }
+    } catch {}
+  }
+
+  if (safeBottom <= safeTop + 4) {
+    safeTop = desiredTop;
+    safeBottom = desiredBottom;
+  }
+  return { safeLeft, safeTop, safeBottom };
+}
+
 export async function renderEditedPageToCanvas(
   pdfDoc: any,
   pageIndex: number,
   blocks: ExtractedTextBlock[],
   rotation: number,
-  scale = 2.5
+  scale = 3.5
 ): Promise<{ canvas: HTMLCanvasElement; widthPt: number; heightPt: number }> {
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await document.fonts.ready;
+  }
   const page = await pdfDoc.getPage(pageIndex + 1);
   const baseViewport = page.getViewport({ scale: 1, rotation });
   const viewport = page.getViewport({ scale, rotation });
@@ -174,6 +267,7 @@ export async function renderEditedPageToCanvas(
       const h = Math.max(b.height * scale, b.fontSize * 1.2 * scale);
       const isSingleLineEdit = !b.isUserAdded && !b.text.includes('\n');
       let fontPx = b.fontSize * scale;
+      const exactBaselineY = (b.baselineY ?? b.y + b.fontSize * 0.92) * scale;
 
       const safeRight = findSafeRightEdge(
         ctx,
@@ -194,71 +288,78 @@ export async function renderEditedPageToCanvas(
       const buildFont = (px: number) =>
         `${b.italic ? 'italic ' : ''}${b.bold ? '700 ' : '400 '}${px}px ${b.fontFamily}`;
       ctx.font = buildFont(fontPx);
-      ctx.textBaseline = 'top';
-
-      let lines: string[];
-      let neededH: number;
-      let maskW: number;
-      const lineHeight = fontPx * 1.2;
 
       if (isSingleLineEdit) {
         let measuredW = ctx.measureText(b.text).width;
-        // If new text is wider than entire table cell, auto-shrink font to stay cleanly on 1 line
         if (b.text.trim() && measuredW > availableW) {
           fontPx = Math.max(fontPx * 0.62, fontPx * (availableW / measuredW));
           ctx.font = buildFont(fontPx);
           measuredW = ctx.measureText(b.text).width;
         }
-        lines = [b.text];
-        neededH = Math.min(Math.max(b.height * scale, fontPx * 1.15), b.fontSize * 1.3 * scale);
-        maskW = Math.min(availableW, Math.max(w + 2, measuredW + 4));
-      } else {
-        lines = wrapTextLines(ctx, b.text, Math.max(w, fontPx * 2));
-        neededH =
-          lines.length <= 1
-            ? Math.min(Math.max(h, fontPx * 1.15), fontPx * 1.3)
-            : Math.max(h, lines.length * lineHeight + 1 * scale);
-        const maxLineW = lines.reduce((m, l) => Math.max(m, ctx.measureText(l).width), 0);
-        maskW = Math.min(availableW, Math.max(w + 2, maxLineW + 4));
-      }
 
-      // Start mask slightly below top-edge so upper line descenders (u-matra) are never clipped
-      const maskTopPad = isSingleLineEdit ? fontPx * 0.08 : 0;
-      const maskLeftPad = isSingleLineEdit ? Math.min(2 * scale, x) : 1;
-      const maskY = y + maskTopPad;
-      const maskH = isSingleLineEdit ? Math.max(fontPx * 1.08, neededH - maskTopPad) : neededH;
+        const { safeLeft, safeTop, safeBottom } = findTableBorderBounds(
+          ctx,
+          canvas.width,
+          canvas.height,
+          x,
+          w,
+          exactBaselineY,
+          b.fontSize * scale,
+          b.bgColor || '#ffffff',
+          scale
+        );
 
-      ctx.fillStyle = b.bgColor || '#ffffff';
-      ctx.fillRect(x - maskLeftPad, maskY, maskW + maskLeftPad, maskH);
+        const maskEndX = Math.min(safeRight, Math.max(x + w + 2 * scale, x + measuredW + 3 * scale));
+        const maskW = Math.max(4, maskEndX - safeLeft);
+        const maskH = Math.max(4, safeBottom - safeTop);
 
-      if (b.text.trim()) {
-        ctx.fillStyle = b.color || '#000000';
-        ctx.textAlign = b.align || 'left';
-        const drawBoxW = Math.max(w, maskW - 4);
-        const drawX =
-          b.align === 'center' ? x + drawBoxW / 2 : b.align === 'right' ? x + drawBoxW : x;
+        ctx.fillStyle = b.bgColor || '#ffffff';
+        ctx.fillRect(safeLeft, safeTop, maskW, maskH);
 
-        if (isSingleLineEdit) {
-          // Exact PDF alphabetic baseline (y = tx[5] - fontSize * 0.96)
+        if (b.text.trim()) {
+          ctx.fillStyle = b.color || '#000000';
+          ctx.textAlign = b.align || 'left';
           ctx.textBaseline = 'alphabetic';
-          const baselineY = y + b.fontSize * scale * 0.94;
-          ctx.fillText(lines[0], drawX, baselineY);
+          const drawBoxW = Math.max(w, maskEndX - x - 2 * scale);
+          const drawX =
+            b.align === 'center'
+              ? x + drawBoxW / 2
+              : b.align === 'right'
+                ? x + drawBoxW
+                : Math.max(x, safeLeft + 1);
+          ctx.fillText(b.text, drawX, exactBaselineY);
           if (b.underline) {
-            const ulW = ctx.measureText(lines[0]).width;
+            const ulW = ctx.measureText(b.text).width;
             const ulX =
               b.align === 'center' ? drawX - ulW / 2 : b.align === 'right' ? drawX - ulW : drawX;
-            ctx.fillRect(ulX, baselineY + fontPx * 0.12, ulW, Math.max(1, scale * 0.8));
+            ctx.fillRect(ulX, exactBaselineY + fontPx * 0.12, ulW, Math.max(1, scale * 0.7));
           }
-        } else {
-          ctx.textBaseline = 'top';
+        }
+      } else {
+        ctx.textBaseline = 'top';
+        const lines = wrapTextLines(ctx, b.text, Math.max(w, fontPx * 2));
+        const lineHeight = fontPx * 1.2;
+        const neededH = Math.max(h, lines.length * lineHeight + 1 * scale);
+        const maxLineW = lines.reduce((m, l) => Math.max(m, ctx.measureText(l).width), 0);
+        const maskW = Math.min(availableW, Math.max(w + 2, maxLineW + 4));
+
+        ctx.fillStyle = b.bgColor || '#ffffff';
+        ctx.fillRect(x, y, maskW, neededH);
+
+        if (b.text.trim()) {
+          ctx.fillStyle = b.color || '#000000';
+          ctx.textAlign = b.align || 'left';
+          const drawBoxW = Math.max(w, maskW - 4);
+          const drawX =
+            b.align === 'center' ? x + drawBoxW / 2 : b.align === 'right' ? x + drawBoxW : x;
           lines.forEach((line, idx) => {
-            const drawY = y + idx * (fontPx * 1.2);
+            const drawY = y + idx * lineHeight;
             ctx.fillText(line, drawX, drawY);
             if (b.underline && line.trim()) {
               const ulW = ctx.measureText(line).width;
               const ulX =
                 b.align === 'center' ? drawX - ulW / 2 : b.align === 'right' ? drawX - ulW : drawX;
-              ctx.fillRect(ulX, drawY + fontPx * 1.05, ulW, Math.max(1, scale * 0.8));
+              ctx.fillRect(ulX, drawY + fontPx * 1.05, ulW, Math.max(1, scale * 0.7));
             }
           });
         }
@@ -272,6 +373,14 @@ export async function renderEditedPageToCanvas(
     widthPt: baseViewport.width,
     heightPt: baseViewport.height,
   };
+}
+
+async function canvasToPngBytes(canvas: HTMLCanvasElement): Promise<Uint8Array> {
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob(resolve, 'image/png')
+  );
+  if (!blob) throw new Error('PNG encoding failed.');
+  return new Uint8Array(await blob.arrayBuffer());
 }
 
 async function canvasToJpegBytes(canvas: HTMLCanvasElement, quality = 0.94): Promise<Uint8Array> {
@@ -385,10 +494,13 @@ export async function exportDocumentAsPdf(params: {
           pageIndex,
           blocks,
           rot,
-          2.5
+          3.5
         );
-        const jpgBytes = await canvasToJpegBytes(canvas, 0.94);
-        const img = await outDoc.embedJpg(jpgBytes);
+        const pngBytes = await canvasToPngBytes(canvas);
+        const img =
+          pngBytes.byteLength <= 4_500_000
+            ? await outDoc.embedPng(pngBytes)
+            : await outDoc.embedJpg(await canvasToJpegBytes(canvas, 0.97));
         const page = outDoc.addPage([widthPt, heightPt]);
         page.drawImage(img, { x: 0, y: 0, width: widthPt, height: heightPt });
         canvas.width = 0;
@@ -424,7 +536,7 @@ export async function exportDocumentAsJpeg(params: {
         pageIndex,
         blocks,
         rotations[pageIndex] || 0,
-        2.6
+        3.5
       );
       canvases.push({ label: `${base}_page_${pageIndex + 1}.jpg`, canvas });
     }

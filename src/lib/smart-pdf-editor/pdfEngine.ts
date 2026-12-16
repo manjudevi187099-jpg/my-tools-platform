@@ -167,7 +167,8 @@ export async function analyzeAndExtractPdf(
       if (legacy === 'devlys') hasDevLys = true;
 
       const tx = pdfjs.Util.transform(viewport.transform, item.transform);
-      const fontSize = Math.max(6, Math.round(Math.hypot(tx[0], tx[1]) || Math.abs(item.height) || 12));
+      const rawFontSize = Math.hypot(tx[0], tx[1]) || Math.abs(item.height) || 12;
+      const fontSize = Math.max(6, Math.round(rawFontSize * 10) / 10);
       const x = Math.max(0, tx[4]);
       const y = Math.max(0, tx[5] - fontSize * 0.96);
       const width = Math.max(item.width || fontSize * str.length * 0.5, 10);
@@ -180,6 +181,7 @@ export async function analyzeAndExtractPdf(
         text: str,
         x,
         y,
+        baselineY: tx[5],
         width,
         height,
         fontSize,
@@ -211,11 +213,17 @@ export async function analyzeAndExtractPdf(
       ) {
         continue;
       }
+      const prevTrim = prev ? prev.rawText.trim() : '';
+      const isLabelBoundary = /[:\-]\s*$/.test(prevTrim) && prevTrim.endsWith(':-');
       const sameLine =
         prev &&
-        Math.abs(prev.y - item.y) <= Math.max(prev.fontSize, item.fontSize) * 0.45 &&
+        !isLabelBoundary &&
+        prev.fontName === item.fontName &&
+        prev.bold === item.bold &&
+        Math.abs(prev.fontSize - item.fontSize) <= 1.2 &&
+        Math.abs((prev.baselineY ?? prev.y) - (item.baselineY ?? item.y)) <= Math.max(prev.fontSize, item.fontSize) * 0.4 &&
         item.x >= prev.x &&
-        item.x - (prev.x + prev.width) <= Math.max(prev.fontSize, item.fontSize) * 1.6 &&
+        item.x - (prev.x + prev.width) <= Math.max(prev.fontSize, item.fontSize) * 1.25 &&
         prev.legacyEncoding === item.legacyEncoding;
 
       if (sameLine) {
