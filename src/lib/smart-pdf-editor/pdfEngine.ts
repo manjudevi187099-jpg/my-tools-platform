@@ -36,13 +36,21 @@ export async function validatePdfFile(
   return { valid: true, bytes };
 }
 
-export async function loadPdfDocument(bytes: Uint8Array) {
+export async function loadPdfDocument(bytes: Uint8Array, password?: string) {
   const pdfjs = await getPdfJs();
   try {
-    return await pdfjs.getDocument({ data: bytes.slice() }).promise;
+    const opts: Record<string, any> = { data: bytes.slice() };
+    if (password) opts.password = password;
+    return await pdfjs.getDocument(opts).promise;
   } catch (err: any) {
     if (err?.name === 'PasswordException') {
-      throw new Error('Yeh PDF password-protected (encrypted) hai. Pehle password hata kar upload karein.');
+      const pwErr: any = new Error(
+        err?.code === 2
+          ? 'Galat password hai. Sahi PDF password daal kar dobara try karein.'
+          : 'Yeh PDF password-protected hai. Open karne ke liye password daalein.'
+      );
+      pwErr.code = err?.code === 2 ? 'INCORRECT_PASSWORD' : 'NEED_PASSWORD';
+      throw pwErr;
     }
     throw new Error('PDF load nahi ho saki. File corrupt ya unsupported ho sakti hai.');
   }

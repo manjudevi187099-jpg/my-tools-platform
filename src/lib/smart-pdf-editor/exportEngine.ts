@@ -365,7 +365,9 @@ export async function exportDocumentAsPdf(params: {
     }
   } else {
     const srcDoc = originalBytes
-      ? await PDFDocument.load(originalBytes, { ignoreEncryption: true }).catch(() => null)
+      ? await PDFDocument.load(originalBytes, { ignoreEncryption: true })
+          .then((d) => (d.isEncrypted ? null : d))
+          .catch(() => null)
       : null;
 
     for (const pageIndex of pageIndices) {

@@ -14,6 +14,8 @@ import {
   ChevronRight,
   ChevronUp,
   Eye,
+  EyeOff,
+  Lock,
   FileSearch,
   FileText,
   Italic,
@@ -102,6 +104,10 @@ export default function SmartPdfEditorApp() {
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [loadingMsg, setLoadingMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pendingLockedFile, setPendingLockedFile] = useState<{ file: File; bytes: Uint8Array } | null>(null);
+  const [pdfPassword, setPdfPassword] = useState('');
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
   const [showMobileInfo, setShowMobileInfo] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -189,24 +195,20 @@ export default function SmartPdfEditorApp() {
     setSelectedBlockId(null);
     setErrorMsg(null);
     setStatusNotice(null);
+    setPendingLockedFile(null);
+    setPdfPassword('');
+    setPasswordError(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
-  const handleFileSelected = async (file?: File) => {
-    if (!file) return;
+  const openValidatedPdfBytes = async (file: File, bytes: Uint8Array, password?: string) => {
     setErrorMsg(null);
+    setPasswordError(null);
     setStatusNotice(null);
-    setLoadingMsg('PDF validate aur analyze ho rahi hai...');
+    setLoadingMsg(password ? 'Password verify karke PDF unlock ho rahi hai...' : 'PDF validate aur analyze ho rahi hai...');
 
     try {
-      const check = await validatePdfFile(file);
-      if (!check.valid || !check.bytes) {
-        setErrorMsg(check.error || 'Invalid PDF file.');
-        setLoadingMsg(null);
-        return;
-      }
-
-      const doc = await loadPdfDocument(check.bytes);
+      const doc = await loadPdfDocument(bytes, password);
       setLoadingMsg(`Total ${doc.numPages} page(s) ke fonts aur text blocks scan ho rahe hain...`);
       const { analysis: report, blocks: extracted } = await analyzeAndExtractPdf(
         doc,
@@ -218,8 +220,11 @@ export default function SmartPdfEditorApp() {
         pdfDoc.destroy().catch(() => {});
       }
       setPdfDoc(doc);
-      setOriginalBytes(check.bytes.slice());
+      setOriginalBytes(bytes.slice());
       setLastOcrSummary(null);
+      setPendingLockedFile(null);
+      setPdfPassword('');
+      setPasswordError(null);
       setAnalysis(report);
       setBlocks(extracted);
       setHistory([extracted]);
@@ -229,11 +234,50 @@ export default function SmartPdfEditorApp() {
       setRotations({});
       setSelectedBlockId(null);
       setMode('layout');
+      if (password) {
+        setStatusNotice('PDF unlock ho gayi hai. Export karne par unlocked copy download hogi.');
+      }
     } catch (err: any) {
-      setErrorMsg(err?.message || 'PDF analyze nahi ho saki.');
+      if (err?.code === 'NEED_PASSWORD' || err?.code === 'INCORRECT_PASSWORD') {
+        setPendingLockedFile({ file, bytes });
+        setPasswordError(err.code === 'INCORRECT_PASSWORD' ? err.message : null);
+      } else {
+        setErrorMsg(err?.message || 'PDF analyze nahi ho saki.');
+      }
     } finally {
       setLoadingMsg(null);
     }
+  };
+
+  const handleFileSelected = async (file?: File) => {
+    if (!file) return;
+    setErrorMsg(null);
+    setPasswordError(null);
+    setPendingLockedFile(null);
+    setPdfPassword('');
+    setLoadingMsg('PDF validate ho rahi hai...');
+
+    try {
+      const check = await validatePdfFile(file);
+      if (!check.valid || !check.bytes) {
+        setErrorMsg(check.error || 'Invalid PDF file.');
+        setLoadingMsg(null);
+        return;
+      }
+      await openValidatedPdfBytes(file, check.bytes);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'PDF analyze nahi ho saki.');
+      setLoadingMsg(null);
+    }
+  };
+
+  const handleUnlockLockedPdf = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingLockedFile || !pdfPassword.trim()) {
+      setPasswordError('Kripya PDF ka password daalein.');
+      return;
+    }
+    await openValidatedPdfBytes(pendingLockedFile.file, pendingLockedFile.bytes, pdfPassword);
   };
 
   const updateSelectedBlock = (
@@ -415,6 +459,9 @@ export default function SmartPdfEditorApp() {
     }
     setErrorMsg(null);
     setStatusNotice(null);
+    setPendingLockedFile(null);
+    setPdfPassword('');
+    setPasswordError(null);
     setOcrRunning(true);
     setOcrProgress({ pageNumber: 1, totalPages: pages.length, status: 'OCR model load ho raha hai...', progress: 5 });
 
@@ -580,8 +627,74 @@ export default function SmartPdfEditorApp() {
           </div>
         )}
 
+        {/* Password Unlock Prompt for Encrypted PDFs */}
+        {!analysis && !loadingMsg && pendingLockedFile && (
+          <div className="max-w-md mx-auto mt-8 bg-white border-2 border-purple-200 rounded-3xl p-6 sm:p-8 shadow-sm space-y-4">
+            <div className="w-14 h-14 rounded-2xl bg-purple-100 text-purple-700 flex items-center justify-center mx-auto">
+              <Lock className="w-7 h-7" />
+            </div>
+            <div className="text-center space-y-1">
+              <h2 className="text-lg font-black text-slate-900">Password-Protected PDF</h2>
+              <p className="text-xs text-slate-500 break-all">
+                {pendingLockedFile.file.name}
+              </p>
+              <p className="text-xs text-slate-600 pt-1">
+                PDF open aur edit karne ke liye iska password daalein (100% browser ke andar unlock hoga).
+              </p>
+            </div>
+
+            {passwordError && (
+              <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold text-center">
+                {passwordError}
+              </div>
+            )}
+
+            <form onSubmit={handleUnlockLockedPdf} className="space-y-3">
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  autoFocus
+                  value={pdfPassword}
+                  onChange={(e) => setPdfPassword(e.target.value)}
+                  placeholder="PDF Password daalein..."
+                  className="w-full pl-3.5 pr-10 py-3 rounded-xl border border-slate-300 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-purple-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-500 hover:text-slate-800"
+                  title={showPassword ? 'Hide Password' : 'Show Password'}
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  className="flex-1 py-3 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-black shadow-sm"
+                >
+                  Unlock &amp; Open PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingLockedFile(null);
+                    setPdfPassword('');
+                    setPasswordError(null);
+                    if (fileInputRef.current) fileInputRef.current.value = '';
+                  }}
+                  className="px-4 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-black"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
         {/* Upload Dropzone */}
-        {!analysis && !loadingMsg && (
+        {!analysis && !loadingMsg && !pendingLockedFile && (
           <div className="max-w-2xl mx-auto mt-6">
             <div
               onDragOver={(e) => e.preventDefault()}
