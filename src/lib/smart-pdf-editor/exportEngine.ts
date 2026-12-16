@@ -151,13 +151,15 @@ function findTableBorderBounds(
   baselineY: number,
   fontPx: number,
   bgColor: string,
+  pageBlocks: ExtractedTextBlock[],
+  current: ExtractedTextBlock,
   scale: number
-): { safeLeft: number; safeTop: number; safeBottom: number } {
+): { safeLeft: number; safeTop: number; safeBottom: number; hasBottomBorder: boolean } {
   const [bgR, bgG, bgB] = hexToRgb(bgColor);
   const isBorderPx = (r: number, g: number, b: number) =>
     Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB) >= 75;
 
-  // 1. Protect left vertical table border (checks a taller vertical strip above & below text)
+  // 1. Protect left vertical table border
   let safeLeft = Math.max(0, x - 0.8 * scale);
   const vTop = Math.max(0, Math.floor(baselineY - fontPx * 1.7));
   const vBot = Math.min(canvasH - 1, Math.ceil(baselineY + fontPx * 0.9));
@@ -174,7 +176,7 @@ function findTableBorderBounds(
           const i = (cy * vw + cx) * 4;
           if (isBorderPx(d[i], d[i + 1], d[i + 2])) dark++;
         }
-        if (dark / vH >= 0.72) {
+        if (dark / vH >= 0.78) {
           safeLeft = Math.max(safeLeft, vScanL + cx + 1.5);
           break;
         }
@@ -182,43 +184,66 @@ function findTableBorderBounds(
     } catch {}
   }
 
-  // 2. Protect top & bottom horizontal table borders while allowing full Hindi matra cleanup
-  const desiredTop = Math.max(0, baselineY - fontPx * 1.22);
+  // 2. Full Hindi top-matra cleanup zone (never mistakes Devanagari shirorekha for a border)
+  const desiredTop = Math.max(0, baselineY - fontPx * 1.32);
   const desiredBottom = Math.min(canvasH - 1, baselineY + fontPx * 0.36);
   let safeTop = desiredTop;
   let safeBottom = desiredBottom;
+  let hasBottomBorder = false;
 
-  const hScanL = Math.max(0, Math.floor(x - 24 * scale));
-  const hScanR = Math.min(canvasW - 1, Math.ceil(x + Math.max(w, fontPx * 4) + 24 * scale));
+  // Never clip descenders of a real text line directly above
+  for (const other of pageBlocks) {
+    if (other.id === current.id) continue;
+    const otherBase = (other.baselineY ?? other.y + other.fontSize * 0.92) * scale;
+    const overlapsX = other.x < current.x + current.width + 20 && other.x + other.width > current.x - 20;
+    if (overlapsX && otherBase < baselineY - fontPx * 0.6 && otherBase > baselineY - fontPx * 2.5) {
+      safeTop = Math.max(safeTop, otherBase + other.fontSize * scale * 0.22);
+    }
+  }
+
+  // Detect ONLY solid unbroken horizontal table gridlines (>= 86% dark + no word-space gaps)
+  const hScanL = Math.max(0, Math.floor(x - 26 * scale));
+  const hScanR = Math.min(canvasW - 1, Math.ceil(x + Math.max(w, fontPx * 4) + 26 * scale));
   const hW = hScanR - hScanL;
-  const bandTop = Math.max(0, Math.floor(baselineY - fontPx * 1.5));
-  const bandBot = Math.min(canvasH - 1, Math.ceil(baselineY + fontPx * 0.65));
+  const bandTop = Math.max(0, Math.floor(baselineY - fontPx * 1.55));
+  const bandBot = Math.min(canvasH - 1, Math.ceil(baselineY + fontPx * 0.7));
   const bandH = bandBot - bandTop;
 
-  if (hW > 20 && bandH > 6) {
+  if (hW > 24 && bandH > 6) {
     try {
       const d = ctx.getImageData(hScanL, bandTop, hW, bandH).data;
-      const isHorizLine = (cy: number) => {
+      const maxAllowedGap = Math.max(3, Math.ceil(scale * 1.4));
+      const isSolidHorizBorder = (cy: number) => {
         let dark = 0;
+        let gap = 0;
+        let maxGap = 0;
         const off = cy * hW * 4;
-        for (let cx = 0; cx < hW; cx += 2) {
+        for (let cx = 0; cx < hW; cx++) {
           const i = off + cx * 4;
-          if (isBorderPx(d[i], d[i + 1], d[i + 2])) dark++;
+          if (isBorderPx(d[i], d[i + 1], d[i + 2])) {
+            dark++;
+            gap = 0;
+          } else {
+            gap++;
+            if (gap > maxGap) maxGap = gap;
+          }
         }
-        return dark / (hW / 2) >= 0.62;
+        return dark / hW >= 0.86 && maxGap <= maxAllowedGap;
       };
 
-      const midUp = Math.min(bandH - 1, Math.floor(baselineY - fontPx * 0.72) - bandTop);
+      // Scan above the shirorekha zone only
+      const midUp = Math.min(bandH - 1, Math.floor(baselineY - fontPx * 0.9) - bandTop);
       for (let cy = midUp; cy >= 0; cy--) {
-        if (isHorizLine(cy)) {
+        if (isSolidHorizBorder(cy)) {
           safeTop = Math.max(safeTop, bandTop + cy + 1.5);
           break;
         }
       }
-      const midDown = Math.max(0, Math.ceil(baselineY + fontPx * 0.1) - bandTop);
+      const midDown = Math.max(0, Math.ceil(baselineY + fontPx * 0.14) - bandTop);
       for (let cy = midDown; cy < bandH; cy++) {
-        if (isHorizLine(cy)) {
+        if (isSolidHorizBorder(cy)) {
           safeBottom = Math.min(safeBottom, bandTop + cy - 1.5);
+          hasBottomBorder = true;
           break;
         }
       }
@@ -229,7 +254,7 @@ function findTableBorderBounds(
     safeTop = desiredTop;
     safeBottom = desiredBottom;
   }
-  return { safeLeft, safeTop, safeBottom };
+  return { safeLeft, safeTop, safeBottom, hasBottomBorder };
 }
 
 export async function renderEditedPageToCanvas(
@@ -290,14 +315,7 @@ export async function renderEditedPageToCanvas(
       ctx.font = buildFont(fontPx);
 
       if (isSingleLineEdit) {
-        let measuredW = ctx.measureText(b.text).width;
-        if (b.text.trim() && measuredW > availableW) {
-          fontPx = Math.max(fontPx * 0.62, fontPx * (availableW / measuredW));
-          ctx.font = buildFont(fontPx);
-          measuredW = ctx.measureText(b.text).width;
-        }
-
-        const { safeLeft, safeTop, safeBottom } = findTableBorderBounds(
+        const { safeLeft, safeTop, safeBottom, hasBottomBorder } = findTableBorderBounds(
           ctx,
           canvas.width,
           canvas.height,
@@ -306,39 +324,95 @@ export async function renderEditedPageToCanvas(
           exactBaselineY,
           b.fontSize * scale,
           b.bgColor || '#ffffff',
+          pageBlocks,
+          b,
           scale
         );
 
-        const maskEndX = Math.min(safeRight, Math.max(x + w + 2 * scale, x + measuredW + 3 * scale));
-        const maskW = Math.max(4, maskEndX - safeLeft);
-        const maskH = Math.max(4, safeBottom - safeTop);
+        const hasBlockBelow = pageBlocks.some((other) => {
+          if (other.id === b.id) return false;
+          const oBase = (other.baselineY ?? other.y + other.fontSize * 0.92) * scale;
+          const overlapsX = other.x < b.x + Math.max(b.width, availableW / scale) && other.x + other.width > b.x - 10;
+          return overlapsX && oBase > exactBaselineY + fontPx * 0.45 && oBase < exactBaselineY + fontPx * 2.4;
+        });
 
-        ctx.fillStyle = b.bgColor || '#ffffff';
-        ctx.fillRect(safeLeft, safeTop, maskW, maskH);
+        let measuredW = ctx.measureText(b.text).width;
+        const shouldAutoWrap =
+          !hasBottomBorder &&
+          !hasBlockBelow &&
+          b.text.trim().length > 0 &&
+          measuredW > availableW * 1.12;
 
-        if (b.text.trim()) {
+        if (shouldAutoWrap) {
+          const wrapped = wrapTextLines(ctx, b.text, Math.max(availableW - 2 * scale, fontPx * 4));
+          const lineStep = fontPx * 1.38;
+          const totalBottom = Math.min(
+            canvas.height - 2,
+            exactBaselineY + (wrapped.length - 1) * lineStep + fontPx * 0.36
+          );
+          const maskW = Math.max(4, safeRight - safeLeft);
+          ctx.fillStyle = b.bgColor || '#ffffff';
+          ctx.fillRect(safeLeft, safeTop, maskW, Math.max(4, totalBottom - safeTop));
+
           ctx.fillStyle = b.color || '#000000';
           ctx.textAlign = b.align || 'left';
           ctx.textBaseline = 'alphabetic';
-          const drawBoxW = Math.max(w, maskEndX - x - 2 * scale);
+          const drawBoxW = Math.max(w, safeRight - x - 2 * scale);
           const drawX =
             b.align === 'center'
               ? x + drawBoxW / 2
               : b.align === 'right'
                 ? x + drawBoxW
                 : Math.max(x, safeLeft + 1);
-          ctx.fillText(b.text, drawX, exactBaselineY);
-          if (b.underline) {
-            const ulW = ctx.measureText(b.text).width;
-            const ulX =
-              b.align === 'center' ? drawX - ulW / 2 : b.align === 'right' ? drawX - ulW : drawX;
-            ctx.fillRect(ulX, exactBaselineY + fontPx * 0.12, ulW, Math.max(1, scale * 0.7));
+
+          wrapped.forEach((ln, idx) => {
+            const lineBaseY = exactBaselineY + idx * lineStep;
+            ctx.fillText(ln, drawX, lineBaseY);
+            if (b.underline && ln.trim()) {
+              const ulW = ctx.measureText(ln).width;
+              const ulX =
+                b.align === 'center' ? drawX - ulW / 2 : b.align === 'right' ? drawX - ulW : drawX;
+              ctx.fillRect(ulX, lineBaseY + fontPx * 0.12, ulW, Math.max(1, scale * 0.7));
+            }
+          });
+        } else {
+          if (b.text.trim() && measuredW > availableW) {
+            fontPx = Math.max(5.5 * scale, fontPx * (availableW / measuredW));
+            ctx.font = buildFont(fontPx);
+            measuredW = ctx.measureText(b.text).width;
+          }
+
+          const maskEndX = Math.min(safeRight, Math.max(x + w + 2 * scale, x + measuredW + 3 * scale));
+          const maskW = Math.max(4, maskEndX - safeLeft);
+          const maskH = Math.max(4, safeBottom - safeTop);
+
+          ctx.fillStyle = b.bgColor || '#ffffff';
+          ctx.fillRect(safeLeft, safeTop, maskW, maskH);
+
+          if (b.text.trim()) {
+            ctx.fillStyle = b.color || '#000000';
+            ctx.textAlign = b.align || 'left';
+            ctx.textBaseline = 'alphabetic';
+            const drawBoxW = Math.max(w, maskEndX - x - 2 * scale);
+            const drawX =
+              b.align === 'center'
+                ? x + drawBoxW / 2
+                : b.align === 'right'
+                  ? x + drawBoxW
+                  : Math.max(x, safeLeft + 1);
+            ctx.fillText(b.text, drawX, exactBaselineY);
+            if (b.underline) {
+              const ulW = ctx.measureText(b.text).width;
+              const ulX =
+                b.align === 'center' ? drawX - ulW / 2 : b.align === 'right' ? drawX - ulW : drawX;
+              ctx.fillRect(ulX, exactBaselineY + fontPx * 0.12, ulW, Math.max(1, scale * 0.7));
+            }
           }
         }
       } else {
         ctx.textBaseline = 'top';
         const lines = wrapTextLines(ctx, b.text, Math.max(w, fontPx * 2));
-        const lineHeight = fontPx * 1.2;
+        const lineHeight = fontPx * 1.25;
         const neededH = Math.max(h, lines.length * lineHeight + 1 * scale);
         const maxLineW = lines.reduce((m, l) => Math.max(m, ctx.measureText(l).width), 0);
         const maskW = Math.min(availableW, Math.max(w + 2, maxLineW + 4));

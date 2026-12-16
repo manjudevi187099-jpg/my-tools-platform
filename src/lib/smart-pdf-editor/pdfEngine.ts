@@ -243,6 +243,9 @@ export async function analyzeAndExtractPdf(
 
     for (const blk of merged) {
       blk.text = repairExtractedHindiText(blk.text);
+      if (/[\u0900-\u097F]/.test(blk.text)) {
+        blk.fontFamily = '"Nirmala UI", "Mangal", "Noto Sans Devanagari", sans-serif';
+      }
       if (blk.isLegacyHindi || looksLikeKrutiOrDevLysText(blk.rawText)) {
         blk.isLegacyHindi = true;
         if (!blk.legacyEncoding) blk.legacyEncoding = 'krutidev';
@@ -407,22 +410,24 @@ export function sampleBlockColorsFromCanvas(
     const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
 
     const inks: Array<{ r: number; g: number; b: number; lum: number }> = [];
-    const colHasInk = new Uint8Array(rw);
+    const colHasCore = new Uint8Array(rw);
+    const coreMask = new Uint8Array(rw * rh);
     let inkTop = rh;
     let inkBot = 0;
-    let strongInkCount = 0;
+    let coreInkCount = 0;
 
     for (let py = padY; py < rh - padY; py++) {
       for (let px = padX; px < rw - padX; px++) {
         const i = (py * rw + px) * 4;
         if (d[i + 3] < 20) continue;
         const dist = Math.abs(d[i] - bgR) + Math.abs(d[i + 1] - bgG) + Math.abs(d[i + 2] - bgB);
-        if (dist < 85) continue;
+        if (dist < 140) continue;
         const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
         inks.push({ r: d[i], g: d[i + 1], b: d[i + 2], lum });
-        if (dist >= 115) {
-          colHasInk[px] = 1;
-          strongInkCount++;
+        if (dist >= 380) {
+          coreMask[py * rw + px] = 1;
+          colHasCore[px] = 1;
+          coreInkCount++;
           if (py < inkTop) inkTop = py;
           if (py > inkBot) inkBot = py;
         }
@@ -453,11 +458,33 @@ export function sampleBlockColorsFromCanvas(
       }
     }
 
+    // Measure vertical stem thickness below the Devanagari shirorekha
     let activeCols = 0;
-    for (let px = 0; px < rw; px++) if (colHasInk[px]) activeCols++;
+    for (let px = 0; px < rw; px++) if (colHasCore[px]) activeCols++;
     const inkH = inkBot >= inkTop ? inkBot - inkTop + 1 : rh;
-    const density = strongInkCount / Math.max(1, activeCols * inkH);
-    const isBold = activeCols >= 8 && density >= 0.31;
+    const bodyStart = inkTop + Math.floor(inkH * 0.36);
+    const bodyEnd = inkTop + Math.floor(inkH * 0.84);
+    const maxStemRun = Math.max(4, Math.floor(inkH * 0.38));
+
+    let runSum = 0;
+    let runCount = 0;
+    for (let py = bodyStart; py <= bodyEnd && py < rh; py++) {
+      let run = 0;
+      for (let px = padX; px < rw - padX; px++) {
+        if (coreMask[py * rw + px]) {
+          run++;
+        } else if (run > 0) {
+          if (run <= maxStemRun) { runSum += run; runCount++; }
+          run = 0;
+        }
+      }
+      if (run > 0 && run <= maxStemRun) { runSum += run; runCount++; }
+    }
+
+    const avgStem = runCount > 0 ? runSum / runCount : 0;
+    const stemRatio = avgStem / Math.max(8, inkH);
+    const coreDensity = coreInkCount / Math.max(1, activeCols * inkH);
+    const isBold = activeCols >= 8 && runCount >= 6 && stemRatio >= 0.135 && coreDensity >= 0.27;
 
     const toHex = (r: number, g: number, b: number) =>
       `#${[r, g, b].map((v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0')).join('')}`;
