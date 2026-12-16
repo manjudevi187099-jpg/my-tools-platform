@@ -9,23 +9,32 @@ import {
   Image as ImageIcon,
   Link2,
   PenTool,
+  Plus,
   PlusCircle,
   RotateCcw,
   RotateCw,
   Shapes,
+  Stamp,
   Trash2,
   Type,
   Undo2,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { ActiveTool } from '../../lib/smart-pdf-editor/overlayTypes';
+import type { ActiveTool, SavedAsset } from '../../lib/smart-pdf-editor/overlayTypes';
 
 interface Props {
   activeTool: ActiveTool;
   onSelectTool: (tool: ActiveTool) => void;
   onAddTextBox: () => void;
-  onUploadImage: (dataUrl: string, w: number, h: number) => void;
+  savedAssets: SavedAsset[];
+  onUploadNewImage: (name: string, dataUrl: string, w: number, h: number) => void;
+  onPickSavedAsset: (asset: SavedAsset) => void;
+  onDeleteSavedAsset: (id: string) => void;
+  onDeleteExistingImage: () => void;
+  deleteImageMode: boolean;
+  onOpenStampModal: () => void;
   onOpenSignModal: () => void;
   onUndo: () => void;
   canUndo: boolean;
@@ -45,7 +54,13 @@ export default function ProToolsBar({
   activeTool,
   onSelectTool,
   onAddTextBox,
-  onUploadImage,
+  savedAssets,
+  onUploadNewImage,
+  onPickSavedAsset,
+  onDeleteSavedAsset,
+  onDeleteExistingImage,
+  deleteImageMode,
+  onOpenStampModal,
   onOpenSignModal,
   onUndo,
   canUndo,
@@ -60,8 +75,13 @@ export default function ProToolsBar({
   onInsertBlankPage,
   isRestricted,
 }: Props) {
-  const [openMenu, setOpenMenu] = useState<'forms' | 'annotate' | 'shapes' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'forms' | 'images' | 'sign' | 'annotate' | 'shapes' | null>(null);
   const imgInputRef = useRef<HTMLInputElement | null>(null);
+
+  const savedImagesAndStamps = savedAssets.filter(
+    (a) => a.category === 'image' || a.category === 'stamp'
+  );
+  const savedSignatures = savedAssets.filter((a) => a.category === 'signature');
 
   const pick = (tool: ActiveTool) => {
     onSelectTool(tool);
@@ -75,11 +95,12 @@ export default function ProToolsBar({
       const url = String(reader.result || '');
       const img = new window.Image();
       img.onload = () => {
-        const maxW = 180;
+        const maxW = 200;
         const ratio = img.width > 0 ? img.height / img.width : 1;
-        const w = Math.min(maxW, img.width || 140);
+        const w = Math.min(maxW, Math.max(60, img.width || 160));
         const h = Math.max(24, Math.round(w * ratio));
-        onUploadImage(url, w, h);
+        onUploadNewImage(file.name.replace(/\.[^.]+$/, ''), url, w, h);
+        setOpenMenu(null);
       };
       img.src = url;
     };
@@ -105,7 +126,7 @@ export default function ProToolsBar({
               pick('text');
               onAddTextBox();
             }}
-            className={`${segBtn(activeTool === 'text')} rounded-l-xl`}
+            className={`${segBtn(activeTool === 'text' && !deleteImageMode)} rounded-l-xl`}
             title="Edit PDF text or add new text box"
           >
             <Type className="w-3.5 h-3.5" /> Text
@@ -147,33 +168,175 @@ export default function ProToolsBar({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => imgInputRef.current?.click()}
-            className={segBtn(activeTool === 'image')}
-            title="Upload photo, logo or stamp onto PDF"
-          >
-            <ImageIcon className="w-3.5 h-3.5" /> Images
-          </button>
-          <input
-            ref={imgInputRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp"
-            className="hidden"
-            onChange={(e) => handleImageFile(e.target.files?.[0])}
-          />
+          {/* Sejda-Style Images Dropdown (Saved Local Library + New Image + Delete + New Stamp) */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setOpenMenu((m) => (m === 'images' ? null : 'images'))}
+              className={segBtn(activeTool === 'image' || openMenu === 'images' || deleteImageMode)}
+              title="Saved images, upload new image, or create stamp"
+            >
+              <ImageIcon className="w-3.5 h-3.5" /> Images <ChevronDown className="w-3 h-3" />
+            </button>
+            <input
+              ref={imgInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => handleImageFile(e.target.files?.[0])}
+            />
+            {openMenu === 'images' && (
+              <div className="absolute left-0 top-full mt-1 z-50 w-64 rounded-xl bg-white border border-slate-200 shadow-xl p-2.5 space-y-2">
+                {savedImagesAndStamps.length > 0 && (
+                  <div className="space-y-1.5 max-h-52 overflow-y-auto pr-0.5 pb-2 border-b border-slate-200">
+                    <p className="text-[10px] font-black text-slate-400 uppercase px-1">
+                      Saved on This PC ({savedImagesAndStamps.length})
+                    </p>
+                    {savedImagesAndStamps.map((asset) => (
+                      <div
+                        key={asset.id}
+                        className="group flex items-center justify-between gap-2 p-1.5 rounded-lg border border-transparent hover:border-sky-200 hover:bg-sky-50/70"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onPickSavedAsset(asset);
+                            setOpenMenu(null);
+                          }}
+                          className="flex-1 flex items-center gap-2 text-left min-w-0"
+                          title="Click karke PDF par jahan chahein drop karein"
+                        >
+                          <div className="w-28 h-11 rounded bg-slate-50 border border-slate-200 flex items-center justify-center p-1 shrink-0 overflow-hidden">
+                            <img
+                              src={asset.dataUrl}
+                              alt={asset.name}
+                              className="max-h-full max-w-full object-contain"
+                            />
+                          </div>
+                          <span className="text-[11px] font-bold text-slate-700 truncate">
+                            {asset.name}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteSavedAsset(asset.id);
+                          }}
+                          className="p-1 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 shrink-0"
+                          title="Remove from saved PC library"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
-          <button
-            type="button"
-            onClick={() => {
-              setOpenMenu(null);
-              onOpenSignModal();
-            }}
-            className={segBtn(activeTool === 'sign')}
-            title="Draw, type or upload signature"
-          >
-            <PenTool className="w-3.5 h-3.5" /> Sign
-          </button>
+                <button
+                  type="button"
+                  onClick={() => imgInputRef.current?.click()}
+                  className="w-full py-2 px-3 rounded-lg border border-sky-400 text-sky-700 hover:bg-sky-50 text-xs font-bold flex items-center justify-center gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" /> New Image
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteExistingImage();
+                    setOpenMenu(null);
+                  }}
+                  className={`w-full py-2 px-3 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 ${
+                    deleteImageMode
+                      ? 'border-red-400 bg-red-50 text-red-700'
+                      : 'border-slate-300 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  Delete existing image
+                </button>
+
+                <div className="pt-1 border-t border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onOpenStampModal();
+                    }}
+                    className="w-full py-2 px-3 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-bold flex items-center justify-center gap-1.5"
+                  >
+                    <Stamp className="w-3.5 h-3.5" /> New Stamp
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Sejda-Style Sign Dropdown (Saved Local Signatures + New Signature) */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                if (savedSignatures.length === 0) {
+                  setOpenMenu(null);
+                  onOpenSignModal();
+                } else {
+                  setOpenMenu((m) => (m === 'sign' ? null : 'sign'));
+                }
+              }}
+              className={segBtn(activeTool === 'sign' || openMenu === 'sign')}
+              title="Saved signatures or draw/type/upload new signature"
+            >
+              <PenTool className="w-3.5 h-3.5" /> Sign <ChevronDown className="w-3 h-3" />
+            </button>
+            {openMenu === 'sign' && (
+              <div className="absolute left-0 top-full mt-1 z-50 w-60 rounded-xl bg-white border border-slate-200 shadow-xl p-2.5 space-y-2">
+                <div className="space-y-1.5 max-h-48 overflow-y-auto pb-2 border-b border-slate-200">
+                  <p className="text-[10px] font-black text-slate-400 uppercase px-1">
+                    Saved Signatures ({savedSignatures.length})
+                  </p>
+                  {savedSignatures.map((sig) => (
+                    <div
+                      key={sig.id}
+                      className="flex items-center justify-between gap-2 p-1.5 rounded-lg border border-transparent hover:border-sky-200 hover:bg-sky-50/70"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onPickSavedAsset(sig);
+                          setOpenMenu(null);
+                        }}
+                        className="flex-1 h-10 rounded bg-slate-50 border border-slate-200 flex items-center justify-center p-1 overflow-hidden"
+                      >
+                        <img src={sig.dataUrl} alt={sig.name} className="max-h-full max-w-full object-contain" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteSavedAsset(sig.id);
+                        }}
+                        className="p-1 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50"
+                        title="Delete saved signature"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onOpenSignModal();
+                  }}
+                  className="w-full py-2 px-3 rounded-lg border border-sky-400 text-sky-700 hover:bg-sky-50 text-xs font-bold flex items-center justify-center gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" /> New Signature
+                </button>
+              </div>
+            )}
+          </div>
 
           <button
             type="button"
@@ -245,7 +408,7 @@ export default function ProToolsBar({
         </div>
       </div>
 
-      {/* Page Control Bar (Delete Page, Zoom, Rotate, + Insert page here) */}
+      {/* Page Control Bar */}
       <div className="flex flex-wrap items-center justify-center gap-2">
         <span className="text-sm font-black text-sky-700 px-1">
           {pageNumber} / {totalPages}

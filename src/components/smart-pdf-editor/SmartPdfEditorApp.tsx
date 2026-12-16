@@ -60,7 +60,20 @@ import OcrAndExportBar from './OcrAndExportBar';
 import ProToolsBar from './ProToolsBar';
 import OverlayCanvasLayer from './OverlayCanvasLayer';
 import SignaturePadModal from './SignaturePadModal';
-import type { ActiveTool, OverlayItem, PageSlot } from '../../lib/smart-pdf-editor/overlayTypes';
+import StampCreatorModal from './StampCreatorModal';
+import {
+  deleteSavedAsset,
+  listSavedAssets,
+  removeWhiteBackgroundFromDataUrl,
+  saveAssetToLocal,
+} from '../../lib/smart-pdf-editor/assetStorage';
+import type {
+  ActiveTool,
+  OverlayItem,
+  PageSlot,
+  PendingPlaceAsset,
+  SavedAsset,
+} from '../../lib/smart-pdf-editor/overlayTypes';
 import { ocrSingleBlockFromPdf, runOcrOnPdfPages, type OcrLang, type OcrProgressInfo } from '../../lib/smart-pdf-editor/ocrEngine';
 import {
   exportDocumentAsDocx,
@@ -119,6 +132,10 @@ export default function SmartPdfEditorApp() {
   const [undoOrder, setUndoOrder] = useState<Array<'blocks' | 'overlays'>>([]);
   const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
   const [signModalOpen, setSignModalOpen] = useState(false);
+  const [stampModalOpen, setStampModalOpen] = useState(false);
+  const [savedAssets, setSavedAssets] = useState<SavedAsset[]>([]);
+  const [pendingAsset, setPendingAsset] = useState<PendingPlaceAsset | null>(null);
+  const [deleteImageMode, setDeleteImageMode] = useState(false);
   const [pageSlots, setPageSlots] = useState<PageSlot[]>([]);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -168,7 +185,26 @@ export default function SmartPdfEditorApp() {
     if (typeof window !== 'undefined' && window.innerWidth < 640) {
       setZoom(0.62);
     }
+    listSavedAssets().then(setSavedAssets).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPendingAsset(null);
+        setDeleteImageMode(false);
+        setActiveTool('text');
+      } else if (e.key === 'Delete' && selectedOverlayId) {
+        const tag = (document.activeElement?.tagName || '').toUpperCase();
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+          setOverlays((prev) => prev.filter((o) => o.id !== selectedOverlayId));
+          setSelectedOverlayId(null);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedOverlayId]);
 
   useEffect(() => {
     if (!pdfDoc || !analysis) {
@@ -708,36 +744,165 @@ export default function SmartPdfEditorApp() {
     setStatusNotice(`Blank Page ${insertAt + 1} insert ho gaya.`);
   };
 
-  const handleUploadImageOverlay = (dataUrl: string, w: number, h: number) => {
-    handleAddOverlay({
-      id: `ov-img-${Date.now()}`,
-      pageId: activePageId,
-      kind: 'image',
-      x: 70,
-      y: 90,
+  const handleUploadNewImage = async (name: string, dataUrl: string, w: number, h: number) => {
+    const asset: SavedAsset = {
+      id: `asset-img-${Date.now()}`,
+      category: 'image',
+      name: name || 'Saved Image',
+      dataUrl,
       width: w,
       height: h,
-      color: '#111827',
-      imageDataUrl: dataUrl,
-    });
-    setActiveTool('text');
-    setStatusNotice('Image add ho gayi! Drag karke move aur corner dot se resize karein.');
+      createdAt: Date.now(),
+    };
+    const nextList = await saveAssetToLocal(asset);
+    setSavedAssets(nextList);
+    setDeleteImageMode(false);
+    setSelectedBlockId(null);
+    setSelectedOverlayId(null);
+    setPendingAsset({ kind: 'image', dataUrl, width: w, height: h, name: asset.name });
+    setStatusNotice('Image PC mein save ho gayi! Ab PDF page par jahan lagana hai wahan click karke drop karein.');
   };
 
-  const handleSaveSignatureOverlay = (dataUrl: string) => {
-    handleAddOverlay({
-      id: `ov-sig-${Date.now()}`,
-      pageId: activePageId,
-      kind: 'signature',
-      x: 80,
-      y: 120,
+  const handleCreateStampAsset = async (payload: {
+    name: string;
+    dataUrl: string;
+    width: number;
+    height: number;
+  }) => {
+    const asset: SavedAsset = {
+      id: `asset-stamp-${Date.now()}`,
+      category: 'stamp',
+      name: payload.name || 'STAMP',
+      dataUrl: payload.dataUrl,
+      width: payload.width,
+      height: payload.height,
+      createdAt: Date.now(),
+    };
+    const nextList = await saveAssetToLocal(asset);
+    setSavedAssets(nextList);
+    setDeleteImageMode(false);
+    setSelectedBlockId(null);
+    setSelectedOverlayId(null);
+    setPendingAsset({
+      kind: 'image',
+      dataUrl: payload.dataUrl,
+      width: payload.width,
+      height: payload.height,
+      name: asset.name,
+    });
+    setStatusNotice('Stamp PC mein save ho gaya! PDF page par jahan lagana hai wahan click karke drop karein.');
+  };
+
+  const handleSaveSignatureOverlay = async (dataUrl: string) => {
+    const asset: SavedAsset = {
+      id: `asset-sig-${Date.now()}`,
+      category: 'signature',
+      name: `Signature ${new Date().toLocaleDateString()}`,
+      dataUrl,
       width: 170,
       height: 60,
-      color: '#1d4ed8',
-      imageDataUrl: dataUrl,
+      createdAt: Date.now(),
+    };
+    const nextList = await saveAssetToLocal(asset);
+    setSavedAssets(nextList);
+    setDeleteImageMode(false);
+    setSelectedBlockId(null);
+    setSelectedOverlayId(null);
+    setPendingAsset({ kind: 'signature', dataUrl, width: 170, height: 60, name: asset.name });
+    setStatusNotice('Signature PC mein save ho gaya! Page par jahan sign lagana hai wahan click karein.');
+  };
+
+  const handlePickSavedAsset = (asset: SavedAsset) => {
+    setDeleteImageMode(false);
+    setSelectedBlockId(null);
+    setSelectedOverlayId(null);
+    setPendingAsset({
+      kind: asset.category === 'signature' ? 'signature' : 'image',
+      dataUrl: asset.dataUrl,
+      width: asset.width,
+      height: asset.height,
+      name: asset.name,
     });
+    setStatusNotice(`"${asset.name}" cursor par ready hai — PDF par jahan chahein click karke drop karein.`);
+  };
+
+  const handleDeleteSavedAssetItem = async (id: string) => {
+    const nextList = await deleteSavedAsset(id);
+    setSavedAssets(nextList);
+  };
+
+  const handlePlacePendingAsset = (x: number, y: number) => {
+    if (!pendingAsset) return;
+    handleAddOverlay({
+      id: `ov-${pendingAsset.kind}-${Date.now()}`,
+      pageId: activePageId,
+      kind: pendingAsset.kind,
+      x,
+      y,
+      width: pendingAsset.width,
+      height: pendingAsset.height,
+      color: '#111827',
+      opacity: 1,
+      rotation: 0,
+      borderRadius: 0,
+      lockAspect: true,
+      imageDataUrl: pendingAsset.dataUrl,
+    });
+    setPendingAsset(null);
     setActiveTool('text');
-    setStatusNotice('Signature add ho gaya! Drag karke apni jagah par set karein.');
+    setStatusNotice('Placed! 8 blue handles se resize karein, upar wale knob se rotate karein ya drag karke move karein.');
+  };
+
+  const handleDeleteOverlayById = (id: string) => {
+    commitOverlays(overlays.filter((o) => o.id !== id));
+    if (selectedOverlayId === id) setSelectedOverlayId(null);
+    setDeleteImageMode(false);
+  };
+
+  const handleDeleteExistingImageAction = () => {
+    if (selectedOverlay && (selectedOverlay.kind === 'image' || selectedOverlay.kind === 'signature')) {
+      handleDeleteOverlayById(selectedOverlay.id);
+      setStatusNotice('Selected image delete ho gayi.');
+      return;
+    }
+    const hasImgOnPage = pageOverlays.some((o) => o.kind === 'image' || o.kind === 'signature');
+    if (!hasImgOnPage) {
+      setStatusNotice('Is page par koi placed image nahi hai. PDF ke purane photo ko dhakne ke liye Whiteout tool use karein.');
+      return;
+    }
+    setPendingAsset(null);
+    setDeleteImageMode((v) => !v);
+    setStatusNotice('Delete mode ON: Jis placed image ko hatana hai us par click karein.');
+  };
+
+  const handleDuplicateOverlayById = (id: string) => {
+    const src = overlays.find((o) => o.id === id);
+    if (!src) return;
+    const copyId = `ov-copy-${Date.now()}`;
+    const copy: OverlayItem = {
+      ...src,
+      id: copyId,
+      x: src.x + 18,
+      y: src.y + 18,
+      points: src.points ? src.points.map((pt) => ({ x: pt.x + 18, y: pt.y + 18 })) : undefined,
+    };
+    commitOverlays([...overlays, copy]);
+    setSelectedOverlayId(copyId);
+  };
+
+  const handleRemoveWhiteBgById = async (id: string) => {
+    const target = overlays.find((o) => o.id === id);
+    if (!target || !target.imageDataUrl) return;
+    const transparentUrl = await removeWhiteBackgroundFromDataUrl(target.imageDataUrl);
+    handleUpdateOverlay(id, { imageDataUrl: transparentUrl }, true);
+    setStatusNotice('White background transparent ho gaya!');
+  };
+
+  const handleReorderOverlay = (id: string, dir: 'front' | 'back') => {
+    const target = overlays.find((o) => o.id === id);
+    if (!target) return;
+    const others = overlays.filter((o) => o.id !== id);
+    commitOverlays(dir === 'front' ? [...others, target] : [target, ...others]);
   };
 
   const formatSize = (bytes: number) =>
@@ -1330,8 +1495,137 @@ export default function SmartPdfEditorApp() {
                         </label>
                       )}
 
+                      {(selectedOverlay.kind === 'image' || selectedOverlay.kind === 'signature') && (
+                        <div className="space-y-2.5 pt-1 border-t border-slate-200">
+                          <div className="grid grid-cols-2 gap-2">
+                            <label className="block text-[10px] font-black text-slate-500 uppercase">
+                              Width (px)
+                              <input
+                                type="number"
+                                min={16}
+                                value={Math.round(selectedOverlay.width)}
+                                onChange={(e) => {
+                                  const nw = Math.max(16, Number(e.target.value) || 16);
+                                  const ratio = selectedOverlay.width / Math.max(1, selectedOverlay.height);
+                                  handleUpdateOverlay(
+                                    selectedOverlay.id,
+                                    selectedOverlay.lockAspect !== false
+                                      ? { width: nw, height: Math.max(14, Math.round(nw / ratio)) }
+                                      : { width: nw }
+                                  );
+                                }}
+                                className="mt-1 w-full px-2 py-1 rounded-lg border border-slate-300 text-xs font-bold"
+                              />
+                            </label>
+                            <label className="block text-[10px] font-black text-slate-500 uppercase">
+                              Height (px)
+                              <input
+                                type="number"
+                                min={14}
+                                value={Math.round(selectedOverlay.height)}
+                                onChange={(e) => {
+                                  const nh = Math.max(14, Number(e.target.value) || 14);
+                                  const ratio = selectedOverlay.width / Math.max(1, selectedOverlay.height);
+                                  handleUpdateOverlay(
+                                    selectedOverlay.id,
+                                    selectedOverlay.lockAspect !== false
+                                      ? { height: nh, width: Math.max(16, Math.round(nh * ratio)) }
+                                      : { height: nh }
+                                  );
+                                }}
+                                className="mt-1 w-full px-2 py-1 rounded-lg border border-slate-300 text-xs font-bold"
+                              />
+                            </label>
+                          </div>
+
+                          <label className="flex items-center gap-2 text-[11px] font-bold text-slate-700 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={selectedOverlay.lockAspect !== false}
+                              onChange={(e) =>
+                                handleUpdateOverlay(selectedOverlay.id, { lockAspect: e.target.checked })
+                              }
+                            />
+                            Lock Aspect Ratio (Hold Shift for free stretch)
+                          </label>
+
+                          <label className="block text-[10px] font-black text-slate-500 uppercase">
+                            Rotation ({selectedOverlay.rotation || 0} deg)
+                            <input
+                              type="range"
+                              min={-180}
+                              max={180}
+                              value={selectedOverlay.rotation || 0}
+                              onChange={(e) =>
+                                handleUpdateOverlay(selectedOverlay.id, { rotation: Number(e.target.value) })
+                              }
+                              className="mt-1 w-full"
+                            />
+                          </label>
+
+                          <label className="block text-[10px] font-black text-slate-500 uppercase">
+                            Opacity ({Math.round((selectedOverlay.opacity ?? 1) * 100)}%)
+                            <input
+                              type="range"
+                              min={15}
+                              max={100}
+                              value={Math.round((selectedOverlay.opacity ?? 1) * 100)}
+                              onChange={(e) =>
+                                handleUpdateOverlay(selectedOverlay.id, { opacity: Number(e.target.value) / 100 })
+                              }
+                              className="mt-1 w-full"
+                            />
+                          </label>
+
+                          <label className="block text-[10px] font-black text-slate-500 uppercase">
+                            Corner Radius ({selectedOverlay.borderRadius || 0}px)
+                            <input
+                              type="range"
+                              min={0}
+                              max={40}
+                              value={selectedOverlay.borderRadius || 0}
+                              onChange={(e) =>
+                                handleUpdateOverlay(selectedOverlay.id, { borderRadius: Number(e.target.value) })
+                              }
+                              className="mt-1 w-full"
+                            />
+                          </label>
+
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void handleRemoveWhiteBgById(selectedOverlay.id)}
+                              className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-[11px] font-black"
+                            >
+                              Remove White BG
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDuplicateOverlayById(selectedOverlay.id)}
+                              className="px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 text-[11px] font-black"
+                            >
+                              Duplicate
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleReorderOverlay(selectedOverlay.id, 'front')}
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-black"
+                            >
+                              Bring to Front
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleReorderOverlay(selectedOverlay.id, 'back')}
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-black"
+                            >
+                              Send to Back
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
                       <p className="text-[11px] text-slate-500 font-medium">
-                        Tip: Item ko drag karke move karein aur bottom-right purple dot se resize karein.
+                        Tip: 8 blue handles se mouse drag karke resize karein, upar wale circle se rotate karein, ya floating bar use karein.
                       </p>
                     </div>
                   ) : selectedBlock ? (
@@ -1590,12 +1884,18 @@ export default function SmartPdfEditorApp() {
                           activeTool={activeTool}
                           overlays={pageOverlays}
                           selectedOverlayId={selectedOverlayId}
+                          pendingAsset={pendingAsset}
+                          deleteImageMode={deleteImageMode}
                           onSelectOverlay={(id) => {
                             setSelectedOverlayId(id);
                             if (id) setSelectedBlockId(null);
                           }}
                           onAddOverlay={handleAddOverlay}
                           onUpdateOverlay={handleUpdateOverlay}
+                          onDeleteOverlay={handleDeleteOverlayById}
+                          onDuplicateOverlay={handleDuplicateOverlayById}
+                          onRemoveWhiteBg={(id) => void handleRemoveWhiteBgById(id)}
+                          onPlacePendingAsset={handlePlacePendingAsset}
                           onResetTool={() => setActiveTool('text')}
                         />
                       )}
@@ -1604,7 +1904,12 @@ export default function SmartPdfEditorApp() {
                   <SignaturePadModal
                     open={signModalOpen}
                     onClose={() => setSignModalOpen(false)}
-                    onSave={handleSaveSignatureOverlay}
+                    onSave={(url) => void handleSaveSignatureOverlay(url)}
+                  />
+                  <StampCreatorModal
+                    open={stampModalOpen}
+                    onClose={() => setStampModalOpen(false)}
+                    onCreateStamp={(payload) => void handleCreateStampAsset(payload)}
                   />
                 </section>
               </div>

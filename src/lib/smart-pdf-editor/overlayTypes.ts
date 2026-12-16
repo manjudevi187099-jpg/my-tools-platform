@@ -37,6 +37,11 @@ export interface OverlayItem {
   fillColor?: string;
   strokeWidth?: number;
   opacity?: number;
+  rotation?: number;
+  flipX?: boolean;
+  flipY?: boolean;
+  borderRadius?: number;
+  lockAspect?: boolean;
   shapeType?: 'rect' | 'circle' | 'line' | 'arrow';
   formType?: 'check' | 'cross' | 'dot' | 'textbox';
   label?: string;
@@ -47,8 +52,26 @@ export interface OverlayItem {
 
 export interface PageSlot {
   id: string;
-  sourcePageIndex: number | null; // null = inserted blank page
+  sourcePageIndex: number | null;
   width: number;
   height: number;
   rotation: number;
+}
+
+export interface SavedAsset {
+  id: string;
+  category: 'image' | 'stamp' | 'signature';
+  name: string;
+  dataUrl: string;
+  width: number;
+  height: number;
+  createdAt: number;
+}
+
+export interface PendingPlaceAsset {
+  kind: 'image' | 'signature';
+  dataUrl: string;
+  width: number;
+  height: number;
+  name?: string;
 }

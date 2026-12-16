@@ -1,7 +1,21 @@
 'use client';
 
 import React, { useRef, useState } from 'react';
-import type { ActiveTool, OverlayItem } from '../../lib/smart-pdf-editor/overlayTypes';
+import {
+  ArrowLeftRight,
+  ArrowUpDown,
+  Copy,
+  RotateCw,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import type {
+  ActiveTool,
+  OverlayItem,
+  PendingPlaceAsset,
+} from '../../lib/smart-pdf-editor/overlayTypes';
+
+type ResizeDir = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
 interface Props {
   pageId: string;
@@ -9,11 +23,28 @@ interface Props {
   activeTool: ActiveTool;
   overlays: OverlayItem[];
   selectedOverlayId: string | null;
+  pendingAsset: PendingPlaceAsset | null;
+  deleteImageMode?: boolean;
   onSelectOverlay: (id: string | null) => void;
   onAddOverlay: (item: OverlayItem) => void;
   onUpdateOverlay: (id: string, patch: Partial<OverlayItem>, commit?: boolean) => void;
+  onDeleteOverlay: (id: string) => void;
+  onDuplicateOverlay: (id: string) => void;
+  onRemoveWhiteBg: (id: string) => void;
+  onPlacePendingAsset: (x: number, y: number) => void;
   onResetTool: () => void;
 }
+
+const HANDLES: Array<{ dir: ResizeDir; posClass: string; cursor: string }> = [
+  { dir: 'nw', posClass: '-left-1.5 -top-1.5', cursor: 'nwse-resize' },
+  { dir: 'n', posClass: 'left-1/2 -translate-x-1/2 -top-1.5', cursor: 'ns-resize' },
+  { dir: 'ne', posClass: '-right-1.5 -top-1.5', cursor: 'nesw-resize' },
+  { dir: 'e', posClass: '-right-1.5 top-1/2 -translate-y-1/2', cursor: 'ew-resize' },
+  { dir: 'se', posClass: '-right-1.5 -bottom-1.5', cursor: 'nwse-resize' },
+  { dir: 's', posClass: 'left-1/2 -translate-x-1/2 -bottom-1.5', cursor: 'ns-resize' },
+  { dir: 'sw', posClass: '-left-1.5 -bottom-1.5', cursor: 'nesw-resize' },
+  { dir: 'w', posClass: '-left-1.5 top-1/2 -translate-y-1/2', cursor: 'ew-resize' },
+];
 
 export default function OverlayCanvasLayer({
   pageId,
@@ -21,17 +52,28 @@ export default function OverlayCanvasLayer({
   activeTool,
   overlays,
   selectedOverlayId,
+  pendingAsset,
+  deleteImageMode = false,
   onSelectOverlay,
   onAddOverlay,
   onUpdateOverlay,
+  onDeleteOverlay,
+  onDuplicateOverlay,
+  onRemoveWhiteBg,
+  onPlacePendingAsset,
   onResetTool,
 }: Props) {
   const layerRef = useRef<HTMLDivElement | null>(null);
   const [draftPoints, setDraftPoints] = useState<Array<{ x: number; y: number }>>([]);
   const [dragBox, setDragBox] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null);
 
   const isCreateTool =
-    activeTool !== 'text' && activeTool !== 'image' && activeTool !== 'sign';
+    !pendingAsset &&
+    !deleteImageMode &&
+    activeTool !== 'text' &&
+    activeTool !== 'image' &&
+    activeTool !== 'sign';
 
   const getPdfCoords = (e: React.PointerEvent) => {
     const rect = layerRef.current!.getBoundingClientRect();
@@ -42,6 +84,16 @@ export default function OverlayCanvasLayer({
   };
 
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (pendingAsset) {
+      e.stopPropagation();
+      const p = getPdfCoords(e);
+      const x = Math.max(0, p.x - pendingAsset.width / 2);
+      const y = Math.max(0, p.y - pendingAsset.height / 2);
+      onPlacePendingAsset(x, y);
+      setCursorPos(null);
+      return;
+    }
+
     if (!isCreateTool) return;
     e.stopPropagation();
     const p = getPdfCoords(e);
@@ -85,6 +137,10 @@ export default function OverlayCanvasLayer({
   };
 
   const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (pendingAsset) {
+      setCursorPos(getPdfCoords(e));
+      return;
+    }
     if (!isCreateTool) return;
     const p = getPdfCoords(e);
     if (activeTool === 'draw' && draftPoints.length > 0) {
@@ -95,6 +151,7 @@ export default function OverlayCanvasLayer({
   };
 
   const handleStagePointerUp = () => {
+    if (pendingAsset) return;
     if (activeTool === 'draw' && draftPoints.length > 1) {
       const xs = draftPoints.map((pt) => pt.x);
       const ys = draftPoints.map((pt) => pt.y);
@@ -166,8 +223,14 @@ export default function OverlayCanvasLayer({
   };
 
   const startMove = (e: React.PointerEvent, item: OverlayItem) => {
-    if (isCreateTool) return;
+    if (pendingAsset || isCreateTool) return;
     e.stopPropagation();
+
+    if (deleteImageMode && (item.kind === 'image' || item.kind === 'signature')) {
+      onDeleteOverlay(item.id);
+      return;
+    }
+
     onSelectOverlay(item.id);
     const startX = e.clientX;
     const startY = e.clientY;
@@ -201,34 +264,89 @@ export default function OverlayCanvasLayer({
     window.addEventListener('pointerup', onUp);
   };
 
-  const startResize = (e: React.PointerEvent, item: OverlayItem) => {
+  const startResize = (e: React.PointerEvent, item: OverlayItem, dir: ResizeDir) => {
     e.stopPropagation();
     const startX = e.clientX;
     const startY = e.clientY;
+    const origX = item.x;
+    const origY = item.y;
     const origW = item.width;
     const origH = item.height;
+    const aspect = origW / Math.max(1, origH);
+    const isCorner = dir.length === 2;
+    const isImg = item.kind === 'image' || item.kind === 'signature';
 
-    const onMove = (ev: PointerEvent) => {
-      onUpdateOverlay(
-        item.id,
-        {
-          width: Math.max(14, origW + (ev.clientX - startX) / zoom),
-          height: Math.max(12, origH + (ev.clientY - startY) / zoom),
-        },
-        false
-      );
+    const computePatch = (ev: PointerEvent): Partial<OverlayItem> => {
+      const dx = (ev.clientX - startX) / zoom;
+      const dy = (ev.clientY - startY) / zoom;
+      let nextX = origX;
+      let nextY = origY;
+      let nextW = origW;
+      let nextH = origH;
+
+      if (dir.includes('e')) nextW = Math.max(16, origW + dx);
+      if (dir.includes('s')) nextH = Math.max(14, origH + dy);
+      if (dir.includes('w')) {
+        nextW = Math.max(16, origW - dx);
+        nextX = origX + (origW - nextW);
+      }
+      if (dir.includes('n')) {
+        nextH = Math.max(14, origH - dy);
+        nextY = origY + (origH - nextH);
+      }
+
+      const keepRatio = isCorner && (item.lockAspect ?? isImg) && !ev.shiftKey;
+      if (keepRatio) {
+        const scaleW = nextW / Math.max(1, origW);
+        const scaleH = nextH / Math.max(1, origH);
+        const factor = Math.abs(scaleW - 1) >= Math.abs(scaleH - 1) ? scaleW : scaleH;
+        const lockedW = Math.max(16, origW * factor);
+        const lockedH = Math.max(14, lockedW / aspect);
+        if (dir.includes('w')) nextX = origX + (origW - lockedW);
+        if (dir.includes('n')) nextY = origY + (origH - lockedH);
+        nextW = lockedW;
+        nextH = lockedH;
+      }
+
+      return {
+        x: Math.max(0, Math.round(nextX * 10) / 10),
+        y: Math.max(0, Math.round(nextY * 10) / 10),
+        width: Math.round(nextW * 10) / 10,
+        height: Math.round(nextH * 10) / 10,
+      };
     };
+
+    const onMove = (ev: PointerEvent) => onUpdateOverlay(item.id, computePatch(ev), false);
     const onUp = (ev: PointerEvent) => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      onUpdateOverlay(
-        item.id,
-        {
-          width: Math.max(14, origW + (ev.clientX - startX) / zoom),
-          height: Math.max(12, origH + (ev.clientY - startY) / zoom),
-        },
-        true
-      );
+      onUpdateOverlay(item.id, computePatch(ev), true);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const startRotate = (e: React.PointerEvent, item: OverlayItem) => {
+    e.stopPropagation();
+    const rect = layerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const cx = rect.left + (item.x + item.width / 2) * zoom;
+    const cy = rect.top + (item.y + item.height / 2) * zoom;
+
+    const calcDeg = (ev: PointerEvent) => {
+      let deg = (Math.atan2(ev.clientY - cy, ev.clientX - cx) * 180) / Math.PI + 90;
+      if (ev.shiftKey) deg = Math.round(deg / 15) * 15;
+      else deg = Math.round(deg);
+      while (deg > 180) deg -= 360;
+      while (deg < -180) deg += 360;
+      return deg;
+    };
+
+    const onMove = (ev: PointerEvent) => onUpdateOverlay(item.id, { rotation: calcDeg(ev) }, false);
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      onUpdateOverlay(item.id, { rotation: calcDeg(ev) }, true);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -240,7 +358,16 @@ export default function OverlayCanvasLayer({
       onPointerDown={handleStagePointerDown}
       onPointerMove={handleStagePointerMove}
       onPointerUp={handleStagePointerUp}
-      className={`absolute inset-0 ${isCreateTool ? 'z-30 cursor-crosshair pointer-events-auto' : 'z-20 pointer-events-none'}`}
+      onPointerLeave={() => {
+        if (pendingAsset) setCursorPos(null);
+      }}
+      className={`absolute inset-0 ${
+        pendingAsset
+          ? 'z-40 cursor-crosshair pointer-events-auto'
+          : isCreateTool
+            ? 'z-30 cursor-crosshair pointer-events-auto'
+            : 'z-20 pointer-events-none'
+      }`}
     >
       {overlays.map((item) => {
         const selected = selectedOverlayId === item.id;
@@ -248,6 +375,15 @@ export default function OverlayCanvasLayer({
         const top = item.y * zoom;
         const w = item.width * zoom;
         const h = item.height * zoom;
+        const isImgOrSig = item.kind === 'image' || item.kind === 'signature';
+
+        const imgTransform = [
+          item.rotation ? `rotate(${item.rotation}deg)` : '',
+          item.flipX ? 'scaleX(-1)' : '',
+          item.flipY ? 'scaleY(-1)' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
 
         return (
           <div
@@ -255,8 +391,16 @@ export default function OverlayCanvasLayer({
             onPointerDown={(e) => startMove(e, item)}
             style={{ left, top, width: w, height: h }}
             className={`absolute pointer-events-auto select-none ${
-              isCreateTool ? '' : 'cursor-move'
-            } ${selected ? 'ring-2 ring-purple-600' : 'hover:ring-1 hover:ring-sky-500'}`}
+              deleteImageMode && isImgOrSig
+                ? 'cursor-pointer ring-2 ring-red-500 ring-offset-1'
+                : isCreateTool || pendingAsset
+                  ? ''
+                  : 'cursor-move'
+            } ${
+              selected
+                ? 'border-2 border-dashed border-sky-600'
+                : 'hover:ring-1 hover:ring-sky-500'
+            }`}
           >
             {item.kind === 'whiteout' && (
               <div
@@ -272,11 +416,16 @@ export default function OverlayCanvasLayer({
               />
             )}
 
-            {(item.kind === 'image' || item.kind === 'signature') && item.imageDataUrl && (
+            {isImgOrSig && item.imageDataUrl && (
               <img
                 src={item.imageDataUrl}
                 alt={item.kind}
                 draggable={false}
+                style={{
+                  opacity: item.opacity ?? 1,
+                  borderRadius: `${(item.borderRadius || 0) * zoom}px`,
+                  transform: imgTransform || undefined,
+                }}
                 className="w-full h-full object-fill pointer-events-none"
               />
             )}
@@ -390,16 +539,120 @@ export default function OverlayCanvasLayer({
               </div>
             )}
 
+            {/* 8-Handle Blue Dashed Resize Controls (Sejda Style) */}
             {selected && item.kind !== 'draw' && (
-              <div
-                onPointerDown={(e) => startResize(e, item)}
-                className="absolute -right-1.5 -bottom-1.5 w-3.5 h-3.5 rounded-full bg-purple-600 border-2 border-white cursor-nwse-resize shadow-xs"
-                title="Drag to resize"
-              />
+              <>
+                {HANDLES.map((hDef) => (
+                  <div
+                    key={hDef.dir}
+                    onPointerDown={(e) => startResize(e, item, hDef.dir)}
+                    style={{ cursor: hDef.cursor }}
+                    className={`absolute ${hDef.posClass} w-3 h-3 bg-white border-2 border-sky-600 shadow-xs z-30`}
+                    title="Drag to resize (Hold Shift for free stretch)"
+                  />
+                ))}
+
+                {/* Rotate Handle for Images & Signatures */}
+                {isImgOrSig && (
+                  <div
+                    onPointerDown={(e) => startRotate(e, item)}
+                    className="absolute -top-8 left-1/2 -translate-x-1/2 flex flex-col items-center cursor-grab active:cursor-grabbing z-30"
+                    title="Drag to rotate"
+                  >
+                    <div className="w-5 h-5 rounded-full bg-sky-600 text-white flex items-center justify-center shadow-sm">
+                      <RotateCw className="w-3 h-3" />
+                    </div>
+                    <div className="w-0.5 h-2.5 bg-sky-600" />
+                  </div>
+                )}
+
+                {/* Floating Mini Pro Action Bar */}
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="absolute left-1/2 -translate-x-1/2 -bottom-10 z-40 flex items-center gap-0.5 bg-slate-900 text-white rounded-lg px-1.5 py-1 shadow-lg whitespace-nowrap"
+                >
+                  {isImgOrSig && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateOverlay(item.id, { rotation: ((item.rotation || 0) + 90) % 360 }, true)
+                        }
+                        className="p-1 rounded hover:bg-slate-700"
+                        title="Rotate 90 deg"
+                      >
+                        <RotateCw className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateOverlay(item.id, { flipX: !item.flipX }, true)}
+                        className={`p-1 rounded hover:bg-slate-700 ${item.flipX ? 'bg-sky-600' : ''}`}
+                        title="Flip Horizontal"
+                      >
+                        <ArrowLeftRight className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateOverlay(item.id, { flipY: !item.flipY }, true)}
+                        className={`p-1 rounded hover:bg-slate-700 ${item.flipY ? 'bg-sky-600' : ''}`}
+                        title="Flip Vertical"
+                      >
+                        <ArrowUpDown className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRemoveWhiteBg(item.id)}
+                        className="p-1 rounded hover:bg-slate-700 text-amber-300"
+                        title="Remove White Background (Make Transparent)"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onDuplicateOverlay(item.id)}
+                    className="p-1 rounded hover:bg-slate-700"
+                    title="Duplicate"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteOverlay(item.id)}
+                    className="p-1 rounded hover:bg-red-600 text-red-300 hover:text-white"
+                    title="Delete"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </>
             )}
           </div>
         );
       })}
+
+      {/* Mouse Cursor Ghost Preview for Click-to-Drop Images, Stamps & Signatures */}
+      {pendingAsset && cursorPos && (
+        <div
+          style={{
+            left: Math.max(0, (cursorPos.x - pendingAsset.width / 2) * zoom),
+            top: Math.max(0, (cursorPos.y - pendingAsset.height / 2) * zoom),
+            width: pendingAsset.width * zoom,
+            height: pendingAsset.height * zoom,
+          }}
+          className="absolute pointer-events-none border-2 border-dashed border-sky-600 bg-sky-100/20 opacity-85 z-50"
+        >
+          <img
+            src={pendingAsset.dataUrl}
+            alt="Drop preview"
+            className="w-full h-full object-fill"
+          />
+          <span className="absolute -top-6 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded bg-sky-700 text-white text-[10px] font-black whitespace-nowrap shadow">
+            Click to Drop
+          </span>
+        </div>
+      )}
 
       {/* Live drag rectangle preview */}
       {dragBox && (

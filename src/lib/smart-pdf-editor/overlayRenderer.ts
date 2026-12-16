@@ -33,7 +33,26 @@ export async function drawOverlaysOnCanvas(
       ctx.fillRect(x, y, w, h);
     } else if ((item.kind === 'image' || item.kind === 'signature') && item.imageDataUrl) {
       const img = await loadHtmlImage(item.imageDataUrl);
-      if (img) ctx.drawImage(img, x, y, w, h);
+      if (img) {
+        const cx = x + w / 2;
+        const cy = y + h / 2;
+        ctx.globalAlpha = item.opacity ?? 1;
+        ctx.translate(cx, cy);
+        if (item.rotation) ctx.rotate((item.rotation * Math.PI) / 180);
+        if (item.flipX || item.flipY) ctx.scale(item.flipX ? -1 : 1, item.flipY ? -1 : 1);
+        const rad = Math.min(w / 2, h / 2, (item.borderRadius || 0) * scale);
+        if (rad > 0) {
+          ctx.beginPath();
+          ctx.moveTo(-w / 2 + rad, -h / 2);
+          ctx.arcTo(w / 2, -h / 2, w / 2, h / 2, rad);
+          ctx.arcTo(w / 2, h / 2, -w / 2, h / 2, rad);
+          ctx.arcTo(-w / 2, h / 2, -w / 2, -h / 2, rad);
+          ctx.arcTo(-w / 2, -h / 2, w / 2, -h / 2, rad);
+          ctx.closePath();
+          ctx.clip();
+        }
+        ctx.drawImage(img, -w / 2, -h / 2, w, h);
+      }
     } else if (item.kind === 'shape') {
       ctx.strokeStyle = item.color || '#1d4ed8';
       ctx.lineWidth = sw;
