@@ -45,6 +45,19 @@ interface Props {
   onApply: (payload: BulkApplyPayload) => void;
 }
 
+type ResizeDir = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
+
+const HANDLES: Array<{ dir: ResizeDir; posClass: string; cursor: string }> = [
+  { dir: 'nw', posClass: '-left-1.5 -top-1.5', cursor: 'nwse-resize' },
+  { dir: 'n', posClass: 'left-1/2 -translate-x-1/2 -top-1.5', cursor: 'ns-resize' },
+  { dir: 'ne', posClass: '-right-1.5 -top-1.5', cursor: 'nesw-resize' },
+  { dir: 'e', posClass: '-right-1.5 top-1/2 -translate-y-1/2', cursor: 'ew-resize' },
+  { dir: 'se', posClass: '-right-1.5 -bottom-1.5', cursor: 'nwse-resize' },
+  { dir: 's', posClass: 'left-1/2 -translate-x-1/2 -bottom-1.5', cursor: 'ns-resize' },
+  { dir: 'sw', posClass: '-left-1.5 -bottom-1.5', cursor: 'nesw-resize' },
+  { dir: 'w', posClass: '-left-1.5 top-1/2 -translate-y-1/2', cursor: 'ew-resize' },
+];
+
 function parseCustomPages(input: string, total: number): number[] {
   const out = new Set<number>();
   const parts = input.split(/[\s,]+/).filter(Boolean);
@@ -74,8 +87,8 @@ const POSITIONS: Array<{ id: BulkPosition; label: string }> = [
   { id: 'bottom-right', label: 'Bottom Right' },
 ];
 
-const PREVIEW_W = 200;
-const PREVIEW_H = 283;
+const PREVIEW_W = 350;
+const PREVIEW_H = 495;
 const A4_W = 595.28;
 const A4_H = 841.89;
 const PV_SCALE = PREVIEW_W / A4_W;
@@ -108,7 +121,10 @@ export default function BulkStampSignModal({
   const [layout, setLayout] = useState<BulkLayoutMode>('overlap');
   const [scalePct, setScalePct] = useState(100);
   const [margin, setMargin] = useState(28);
-  const [manualOffsets, setManualOffsets] = useState<Record<string, { dx: number; dy: number }>>({});
+  const [manualBoxes, setManualBoxes] = useState<
+    Record<string, { x: number; y: number; w: number; h: number }>
+  >({});
+  const [activePreviewId, setActivePreviewId] = useState<string | null>(null);
 
   const activeSig = signatures.find((s) => s.id === selectedSigId) || null;
   const activeStamp = stampsAndImages.find((s) => s.id === selectedStampId) || null;
@@ -130,9 +146,9 @@ export default function BulkStampSignModal({
 
   const selectedList = [activeStamp, activeSig].filter((x): x is SavedAsset => Boolean(x));
   const canApply = selectedList.length > 0 && targetPages.length > 0;
-  const hasManualDrag = Object.keys(manualOffsets).length > 0;
+  const hasManualEdits = Object.keys(manualBoxes).length > 0;
 
-  // Compute Base + Mouse-Dragged Preview Placements (in A4 PDF points)
+  // Compute Base + Mouse-Dragged/Resized Preview Placements (in A4 PDF points)
   const scaleFactor = scalePct / 100;
   const previewItems: BulkPlacedAsset[] = (() => {
     if (selectedList.length === 0) return [];
@@ -190,29 +206,81 @@ export default function BulkStampSignModal({
     }
 
     return basePlaced.map((it) => {
-      const off = manualOffsets[it.asset.id];
-      if (!off) return it;
+      const custom = manualBoxes[it.asset.id];
+      if (!custom) return it;
       return {
-        ...it,
-        x: Math.max(0, Math.min(A4_W - it.w, it.x + off.dx)),
-        y: Math.max(0, Math.min(A4_H - it.h, it.y + off.dy)),
+        asset: it.asset,
+        x: custom.x,
+        y: custom.y,
+        w: custom.w,
+        h: custom.h,
       };
     });
   })();
 
-  const startPreviewDrag = (e: React.PointerEvent, assetId: string) => {
+  const startPreviewDrag = (e: React.PointerEvent, item: BulkPlacedAsset) => {
     e.preventDefault();
     e.stopPropagation();
+    setActivePreviewId(item.asset.id);
     const startX = e.clientX;
     const startY = e.clientY;
-    const orig = manualOffsets[assetId] || { dx: 0, dy: 0 };
+    const orig = { x: item.x, y: item.y, w: item.w, h: item.h };
 
     const onMove = (ev: PointerEvent) => {
       const dx = (ev.clientX - startX) / PV_SCALE;
       const dy = (ev.clientY - startY) / PV_SCALE;
-      setManualOffsets((prev) => ({
+      const nx = Math.max(0, Math.min(A4_W - orig.w, orig.x + dx));
+      const ny = Math.max(0, Math.min(A4_H - orig.h, orig.y + dy));
+      setManualBoxes((prev) => ({
         ...prev,
-        [assetId]: { dx: orig.dx + dx, dy: orig.dy + dy },
+        [item.asset.id]: { ...orig, x: Math.round(nx * 10) / 10, y: Math.round(ny * 10) / 10 },
+      }));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const startPreviewResize = (e: React.PointerEvent, item: BulkPlacedAsset, dir: ResizeDir) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setActivePreviewId(item.asset.id);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const orig = { x: item.x, y: item.y, w: item.w, h: item.h };
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = (ev.clientX - startX) / PV_SCALE;
+      const dy = (ev.clientY - startY) / PV_SCALE;
+      let nx = orig.x;
+      let ny = orig.y;
+      let nw = orig.w;
+      let nh = orig.h;
+
+      if (dir.includes('e')) nw = Math.max(20, Math.min(A4_W - orig.x, orig.w + dx));
+      if (dir.includes('s')) nh = Math.max(16, Math.min(A4_H - orig.y, orig.h + dy));
+      if (dir.includes('w')) {
+        const clampedDx = Math.min(orig.w - 20, Math.max(-orig.x, dx));
+        nx = orig.x + clampedDx;
+        nw = orig.w - clampedDx;
+      }
+      if (dir.includes('n')) {
+        const clampedDy = Math.min(orig.h - 16, Math.max(-orig.y, dy));
+        ny = orig.y + clampedDy;
+        nh = orig.h - clampedDy;
+      }
+
+      setManualBoxes((prev) => ({
+        ...prev,
+        [item.asset.id]: {
+          x: Math.round(nx * 10) / 10,
+          y: Math.round(ny * 10) / 10,
+          w: Math.round(nw * 10) / 10,
+          h: Math.round(nh * 10) / 10,
+        },
       }));
     };
     const onUp = () => {
@@ -238,20 +306,20 @@ export default function BulkStampSignModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl max-h-[92vh] overflow-y-auto">
-        <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 sticky top-0 bg-white z-10">
+    <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-5xl max-h-[94vh] overflow-y-auto">
+        <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 sticky top-0 bg-white z-20">
           <h3 className="text-sm font-black text-slate-900 flex items-center gap-1.5">
-            <Layers className="w-4 h-4 text-emerald-600" /> Auto Sign + Mohar (Live Preview)
+            <Layers className="w-4 h-4 text-emerald-600" /> Auto Sign + Mohar (Bada Live Preview &amp; Mouse Fit)
           </h3>
           <button type="button" onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-100">
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-4 grid grid-cols-1 md:grid-cols-12 gap-4">
+        <div className="p-4 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Left Controls */}
-          <div className="md:col-span-7 space-y-4">
+          <div className="lg:col-span-5 space-y-4">
             {/* 1. Pick Signature */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
@@ -290,7 +358,10 @@ export default function BulkStampSignModal({
                     <div key={sig.id} className="relative group">
                       <button
                         type="button"
-                        onClick={() => setSelectedSigId(sig.id)}
+                        onClick={() => {
+                          setSelectedSigId(sig.id);
+                          setActivePreviewId(sig.id);
+                        }}
                         className={`w-full h-12 rounded-xl border p-1 flex items-center justify-center overflow-hidden ${
                           selectedSigId === sig.id
                             ? 'border-sky-600 bg-sky-50 ring-2 ring-sky-300'
@@ -355,7 +426,10 @@ export default function BulkStampSignModal({
                     <div key={st.id} className="relative group">
                       <button
                         type="button"
-                        onClick={() => setSelectedStampId(st.id)}
+                        onClick={() => {
+                          setSelectedStampId(st.id);
+                          setActivePreviewId(st.id);
+                        }}
                         className={`w-full h-12 rounded-xl border p-1 flex items-center justify-center overflow-hidden ${
                           selectedStampId === st.id
                             ? 'border-emerald-600 bg-emerald-50 ring-2 ring-emerald-300'
@@ -399,7 +473,7 @@ export default function BulkStampSignModal({
                       type="button"
                       onClick={() => {
                         setLayout(opt.id as BulkLayoutMode);
-                        setManualOffsets({});
+                        setManualBoxes({});
                       }}
                       className={`py-2 px-2 rounded-xl border text-[11px] font-black ${
                         layout === opt.id
@@ -451,7 +525,7 @@ export default function BulkStampSignModal({
 
             {/* 5. Position + Size */}
             <div className="space-y-2">
-              <p className="text-[11px] font-black text-slate-600 uppercase">Page Position</p>
+              <p className="text-[11px] font-black text-slate-600 uppercase">Quick Page Position</p>
               <div className="grid grid-cols-3 gap-1.5">
                 {POSITIONS.map((pos) => (
                   <button
@@ -459,7 +533,7 @@ export default function BulkStampSignModal({
                     type="button"
                     onClick={() => {
                       setPosition(pos.id);
-                      setManualOffsets({});
+                      setManualBoxes({});
                     }}
                     className={`py-1.5 px-2 rounded-xl border text-[11px] font-black ${
                       pos.id === 'center' ? 'col-span-3' : ''
@@ -477,14 +551,17 @@ export default function BulkStampSignModal({
 
             <div className="grid grid-cols-2 gap-3">
               <label className="block text-[10px] font-black text-slate-500 uppercase">
-                Size ({scalePct}%)
+                Quick Size ({scalePct}%)
                 <input
                   type="range"
                   min={50}
-                  max={150}
+                  max={160}
                   step={5}
                   value={scalePct}
-                  onChange={(e) => setScalePct(Number(e.target.value))}
+                  onChange={(e) => {
+                    setScalePct(Number(e.target.value));
+                    setManualBoxes({});
+                  }}
                   className="mt-1 w-full"
                 />
               </label>
@@ -498,7 +575,7 @@ export default function BulkStampSignModal({
                   value={margin}
                   onChange={(e) => {
                     setMargin(Number(e.target.value));
-                    setManualOffsets({});
+                    setManualBoxes({});
                   }}
                   className="mt-1 w-full"
                 />
@@ -506,75 +583,117 @@ export default function BulkStampSignModal({
             </div>
           </div>
 
-          {/* Right: Interactive Mouse-Draggable Live Page Preview */}
-          <div className="md:col-span-5 flex flex-col items-center justify-center bg-slate-100 rounded-2xl border border-slate-200 p-3 space-y-2">
-            <div className="w-full flex items-center justify-between px-1">
-              <p className="text-[11px] font-black text-slate-600 uppercase flex items-center gap-1">
-                <Eye className="w-3.5 h-3.5 text-emerald-600" /> Live Preview
+          {/* Right: Large Interactive Mouse-Draggable + 8-Handle Resizable Live Page Preview */}
+          <div className="lg:col-span-7 flex flex-col items-center justify-center bg-slate-100 rounded-2xl border border-slate-200 p-4 space-y-2.5 overflow-x-auto">
+            <div className="w-full flex flex-wrap items-center justify-between gap-2 px-1">
+              <p className="text-xs font-black text-slate-700 uppercase flex items-center gap-1.5">
+                <Eye className="w-4 h-4 text-emerald-600" /> Bada Live Preview (A4 Page)
               </p>
-              {hasManualDrag && (
-                <button
-                  type="button"
-                  onClick={() => setManualOffsets({})}
-                  className="inline-flex items-center gap-1 text-[10px] font-black text-sky-700 hover:underline"
-                >
-                  <RotateCcw className="w-3 h-3" /> Reset
-                </button>
-              )}
+              <div className="flex items-center gap-2">
+                {selectedList.length === 2 && (
+                  <div className="flex items-center gap-1">
+                    {selectedList.map((asset) => (
+                      <button
+                        key={asset.id}
+                        type="button"
+                        onClick={() => setActivePreviewId(asset.id)}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-black border ${
+                          activePreviewId === asset.id
+                            ? 'bg-sky-600 text-white border-sky-600'
+                            : 'bg-white text-slate-600 border-slate-300'
+                        }`}
+                      >
+                        {asset.category === 'signature' ? 'Select Sign' : 'Select Mohar'}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {hasManualEdits && (
+                  <button
+                    type="button"
+                    onClick={() => setManualBoxes({})}
+                    className="inline-flex items-center gap-1 text-[11px] font-black text-sky-700 hover:underline"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" /> Reset
+                  </button>
+                )}
+              </div>
             </div>
 
             <div
+              onPointerDown={() => setActivePreviewId(null)}
               style={{ width: PREVIEW_W, height: PREVIEW_H }}
-              className="relative bg-white border border-slate-300 shadow-md rounded-sm overflow-hidden select-none"
+              className="relative bg-white border border-slate-300 shadow-lg rounded-sm overflow-hidden select-none shrink-0"
             >
-              <div className="p-3.5 space-y-2 opacity-25 pointer-events-none">
-                <div className="h-2.5 w-2/3 bg-slate-400 rounded" />
-                <div className="h-1.5 w-full bg-slate-300 rounded" />
-                <div className="h-1.5 w-5/6 bg-slate-300 rounded" />
-                <div className="h-1.5 w-full bg-slate-300 rounded" />
-                <div className="h-1.5 w-4/5 bg-slate-300 rounded" />
-                <div className="h-1.5 w-full bg-slate-300 rounded mt-5" />
-                <div className="h-1.5 w-3/4 bg-slate-300 rounded" />
+              <div className="p-6 space-y-3 opacity-25 pointer-events-none">
+                <div className="h-3.5 w-2/3 bg-slate-400 rounded" />
+                <div className="h-2 w-full bg-slate-300 rounded" />
+                <div className="h-2 w-5/6 bg-slate-300 rounded" />
+                <div className="h-2 w-full bg-slate-300 rounded" />
+                <div className="h-2 w-4/5 bg-slate-300 rounded" />
+                <div className="h-2 w-full bg-slate-300 rounded mt-8" />
+                <div className="h-2 w-3/4 bg-slate-300 rounded" />
+                <div className="h-2 w-5/6 bg-slate-300 rounded" />
+                <div className="h-2 w-2/3 bg-slate-300 rounded" />
               </div>
 
-              {previewItems.map((it) => (
-                <div
-                  key={it.asset.id}
-                  onPointerDown={(e) => startPreviewDrag(e, it.asset.id)}
-                  style={{
-                    left: it.x * PV_SCALE,
-                    top: it.y * PV_SCALE,
-                    width: it.w * PV_SCALE,
-                    height: it.h * PV_SCALE,
-                  }}
-                  title="Mouse se drag karke exact fit karein"
-                  className="absolute cursor-move border border-dashed border-sky-500/80 hover:border-emerald-600 hover:bg-emerald-50/20 rounded-xs"
-                >
-                  <img
-                    src={it.asset.dataUrl}
-                    alt={it.asset.name}
-                    draggable={false}
-                    className="w-full h-full object-contain pointer-events-none"
-                  />
-                </div>
-              ))}
+              {previewItems.map((it) => {
+                const isSelected = activePreviewId === it.asset.id || previewItems.length === 1;
+                return (
+                  <div
+                    key={it.asset.id}
+                    onPointerDown={(e) => startPreviewDrag(e, it)}
+                    style={{
+                      left: it.x * PV_SCALE,
+                      top: it.y * PV_SCALE,
+                      width: it.w * PV_SCALE,
+                      height: it.h * PV_SCALE,
+                      zIndex: isSelected ? 20 : 10,
+                    }}
+                    title="Drag karke move karein, 8 blue dots se chhota/bada/lamba/chauda karein"
+                    className={`absolute cursor-move ${
+                      isSelected
+                        ? 'border-2 border-dashed border-sky-600 bg-sky-100/10'
+                        : 'border border-dashed border-slate-400/80 hover:border-sky-500'
+                    }`}
+                  >
+                    <img
+                      src={it.asset.dataUrl}
+                      alt={it.asset.name}
+                      draggable={false}
+                      className="w-full h-full object-fill pointer-events-none"
+                    />
+                    {isSelected &&
+                      HANDLES.map((hDef) => (
+                        <div
+                          key={hDef.dir}
+                          onPointerDown={(e) => startPreviewResize(e, it, hDef.dir)}
+                          style={{ cursor: hDef.cursor }}
+                          className={`absolute ${hDef.posClass} w-3 h-3 bg-white border-2 border-sky-600 shadow-xs z-30`}
+                          title="Drag to resize"
+                        />
+                      ))}
+                  </div>
+                );
+              })}
 
               {previewItems.length === 0 && (
-                <div className="absolute inset-0 flex items-center justify-center p-4 text-center">
-                  <span className="text-[10px] font-bold text-slate-400">
-                    Left se Signature ya Mohar select karein - preview yahan dikhega
+                <div className="absolute inset-0 flex items-center justify-center p-6 text-center">
+                  <span className="text-xs font-bold text-slate-400">
+                    Left se Signature ya Mohar select karein - bada preview yahan dikhega
                   </span>
                 </div>
               )}
             </div>
 
-            <p className="text-[10px] text-slate-600 text-center font-bold flex items-center gap-1">
-              <Move className="w-3 h-3 text-sky-600 shrink-0" /> Preview mein mouse se drag karke exact fit set karein
+            <p className="text-[11px] text-slate-600 text-center font-bold flex items-center gap-1.5">
+              <Move className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+              Click karke select karein: mouse se drag karein aur 8 blue dots se chhota / bada / lamba / chauda fit karein
             </p>
           </div>
         </div>
 
-        <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 sticky bottom-0">
+        <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 sticky bottom-0 z-20">
           <span className="text-[11px] font-bold text-slate-600">
             {targetPages.length} page(s) selected
           </span>
