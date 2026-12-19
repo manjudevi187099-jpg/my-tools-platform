@@ -7,6 +7,7 @@ import {
   Eraser,
   Highlighter,
   Image as ImageIcon,
+  Layers,
   Link2,
   PenTool,
   Plus,
@@ -36,6 +37,7 @@ interface Props {
   deleteImageMode: boolean;
   onOpenStampModal: () => void;
   onOpenSignModal: () => void;
+  onOpenBulkModal: () => void;
   onUndo: () => void;
   canUndo: boolean;
   pageNumber: number;
@@ -62,6 +64,7 @@ export default function ProToolsBar({
   deleteImageMode,
   onOpenStampModal,
   onOpenSignModal,
+  onOpenBulkModal,
   onUndo,
   canUndo,
   pageNumber,
@@ -337,6 +340,18 @@ export default function ProToolsBar({
               </div>
             )}
           </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setOpenMenu(null);
+              onOpenBulkModal();
+            }}
+            className={segBtn(false)}
+            title="Apply Signature + Mohar on All or Custom Pages in 1 click"
+          >
+            <Layers className="w-3.5 h-3.5 text-emerald-600" /> Auto Sign+Mohar
+          </button>
 
           <button
             type="button"

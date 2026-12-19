@@ -62,6 +62,7 @@ import OverlayCanvasLayer from './OverlayCanvasLayer';
 import SignaturePadModal from './SignaturePadModal';
 import StampCreatorModal from './StampCreatorModal';
 import PdfPageCard from './PdfPageCard';
+import BulkStampSignModal, { type BulkApplyPayload } from './BulkStampSignModal';
 import {
   deleteSavedAsset,
   listSavedAssets,
@@ -134,6 +135,7 @@ export default function SmartPdfEditorApp() {
   const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
   const [signModalOpen, setSignModalOpen] = useState(false);
   const [stampModalOpen, setStampModalOpen] = useState(false);
+  const [bulkModalOpen, setBulkModalOpen] = useState(false);
   const [savedAssets, setSavedAssets] = useState<SavedAsset[]>([]);
   const [pendingAsset, setPendingAsset] = useState<PendingPlaceAsset | null>(null);
   const [deleteImageMode, setDeleteImageMode] = useState(false);
@@ -1022,6 +1024,94 @@ export default function SmartPdfEditorApp() {
     setStatusNotice('White background transparent ho gaya!');
   };
 
+  const handleApplyBulkSignStamp = (payload: BulkApplyPayload) => {
+    const slots = pageSlots.length > 0 ? pageSlots : activeSlot ? [activeSlot] : [];
+    if (slots.length === 0 || payload.assets.length === 0) return;
+
+    const newItems: OverlayItem[] = [];
+    const baseTs = Date.now();
+    const gap = 10;
+
+    payload.pageIndices.forEach((slotIdx, pNum) => {
+      const slot = slots[slotIdx];
+      if (!slot) return;
+      const pageW = slot.width || 595.28;
+      const pageH = slot.height || 841.89;
+
+      const sized = payload.assets.map((asset) => ({
+        asset,
+        w: Math.max(24, Math.round(asset.width * payload.scale)),
+        h: Math.max(18, Math.round(asset.height * payload.scale)),
+      }));
+      const totalW = sized.reduce((s, x) => s + x.w, 0) + gap * Math.max(0, sized.length - 1);
+      const maxH = sized.reduce((m, x) => Math.max(m, x.h), 0);
+
+      let startX = payload.margin;
+      if (payload.position.endsWith('right')) {
+        startX = Math.max(8, pageW - payload.margin - totalW);
+      } else if (payload.position.endsWith('center') || payload.position === 'center') {
+        startX = Math.max(8, (pageW - totalW) / 2);
+      }
+
+      let baseY = Math.max(8, pageH - payload.margin - maxH);
+      if (payload.position.startsWith('top')) {
+        baseY = payload.margin;
+      } else if (payload.position === 'center') {
+        baseY = Math.max(8, (pageH - maxH) / 2);
+      }
+
+      let curX = startX;
+      sized.forEach(({ asset, w, h }, aIdx) => {
+        const yOff = baseY + (maxH - h) / 2;
+        newItems.push({
+          id: `ov-bulk-${baseTs}-${pNum}-${aIdx}`,
+          pageId: slot.id,
+          kind: asset.category === 'signature' ? 'signature' : 'image',
+          x: Math.round(curX * 10) / 10,
+          y: Math.round(yOff * 10) / 10,
+          width: w,
+          height: h,
+          color: '#111827',
+          opacity: 1,
+          rotation: 0,
+          borderRadius: 0,
+          lockAspect: true,
+          imageDataUrl: asset.dataUrl,
+        });
+        curX += w + gap;
+      });
+    });
+
+    if (newItems.length > 0) {
+      commitOverlays([...overlays, ...newItems]);
+      setSelectedBlockId(null);
+      setSelectedOverlayId(newItems[0].id);
+      setStatusNotice(
+        `${payload.pageIndices.length} page(s) par automatic chipak gaya! Kisi bhi page par mouse se move/resize karke fit kar sakte hain.`
+      );
+    }
+  };
+
+  const handleCopyOverlayToAllPages = (id: string) => {
+    const src = overlays.find((o) => o.id === id);
+    const slots = pageSlots.length > 0 ? pageSlots : activeSlot ? [activeSlot] : [];
+    if (!src || slots.length <= 1) return;
+    const baseTs = Date.now();
+    const copies: OverlayItem[] = [];
+    slots.forEach((slot, idx) => {
+      if (slot.id === src.pageId) return;
+      copies.push({
+        ...src,
+        id: `ov-all-${baseTs}-${idx}`,
+        pageId: slot.id,
+      });
+    });
+    if (copies.length > 0) {
+      commitOverlays([...overlays, ...copies]);
+      setStatusNotice(`Same position & size baaki ${copies.length} page(s) par bhi chipak gaya!`);
+    }
+  };
+
   const handleReorderOverlay = (id: string, dir: 'front' | 'back') => {
     const target = overlays.find((o) => o.id === id);
     if (!target) return;
@@ -1480,6 +1570,7 @@ export default function SmartPdfEditorApp() {
                   deleteImageMode={deleteImageMode}
                   onOpenStampModal={() => setStampModalOpen(true)}
                   onOpenSignModal={() => setSignModalOpen(true)}
+                  onOpenBulkModal={() => setBulkModalOpen(true)}
                   onUndo={handleUndo}
                   canUndo={historyIdx > 0 || overlayUndoStack.length > 0}
                   pageNumber={currentPage + 1}
@@ -1779,6 +1870,15 @@ export default function SmartPdfEditorApp() {
                               Send to Back
                             </button>
                           </div>
+                          {totalPagesCount > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleCopyOverlayToAllPages(selectedOverlay.id)}
+                              className="w-full px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black"
+                            >
+                              Apply Same Position to All {totalPagesCount} Pages
+                            </button>
+                          )}
                         </div>
                       )}
 
@@ -2062,6 +2162,16 @@ export default function SmartPdfEditorApp() {
                     open={stampModalOpen}
                     onClose={() => setStampModalOpen(false)}
                     onCreateStamp={(payload) => void handleCreateStampAsset(payload)}
+                  />
+                  <BulkStampSignModal
+                    open={bulkModalOpen}
+                    onClose={() => setBulkModalOpen(false)}
+                    totalPages={totalPagesCount}
+                    currentPage={currentPage}
+                    savedAssets={savedAssets}
+                    onOpenSignModal={() => setSignModalOpen(true)}
+                    onOpenStampModal={() => setStampModalOpen(true)}
+                    onApply={handleApplyBulkSignStamp}
                   />
                 </section>
               </div>
