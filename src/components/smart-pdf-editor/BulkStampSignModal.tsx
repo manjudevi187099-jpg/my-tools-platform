@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { Check, Eye, Layers, Move, PenTool, RotateCcw, Stamp, X } from 'lucide-react';
+import { Check, Eye, Layers, Move, PenTool, RotateCcw, Stamp, X, ZoomIn, ZoomOut } from 'lucide-react';
 import type { SavedAsset } from '../../lib/smart-pdf-editor/overlayTypes';
 
 export type BulkPosition =
@@ -125,6 +125,8 @@ export default function BulkStampSignModal({
     Record<string, { x: number; y: number; w: number; h: number }>
   >({});
   const [activePreviewId, setActivePreviewId] = useState<string | null>(null);
+  const [previewZoom, setPreviewZoom] = useState<number>(1);
+  const effectiveScale = PV_SCALE * previewZoom;
 
   const activeSig = signatures.find((s) => s.id === selectedSigId) || null;
   const activeStamp = stampsAndImages.find((s) => s.id === selectedStampId) || null;
@@ -227,8 +229,8 @@ export default function BulkStampSignModal({
     const orig = { x: item.x, y: item.y, w: item.w, h: item.h };
 
     const onMove = (ev: PointerEvent) => {
-      const dx = (ev.clientX - startX) / PV_SCALE;
-      const dy = (ev.clientY - startY) / PV_SCALE;
+      const dx = (ev.clientX - startX) / effectiveScale;
+      const dy = (ev.clientY - startY) / effectiveScale;
       const nx = Math.max(0, Math.min(A4_W - orig.w, orig.x + dx));
       const ny = Math.max(0, Math.min(A4_H - orig.h, orig.y + dy));
       setManualBoxes((prev) => ({
@@ -253,8 +255,8 @@ export default function BulkStampSignModal({
     const orig = { x: item.x, y: item.y, w: item.w, h: item.h };
 
     const onMove = (ev: PointerEvent) => {
-      const dx = (ev.clientX - startX) / PV_SCALE;
-      const dy = (ev.clientY - startY) / PV_SCALE;
+      const dx = (ev.clientX - startX) / effectiveScale;
+      const dy = (ev.clientY - startY) / effectiveScale;
       let nx = orig.x;
       let ny = orig.y;
       let nw = orig.w;
@@ -587,9 +589,35 @@ export default function BulkStampSignModal({
           <div className="lg:col-span-7 flex flex-col items-center justify-center bg-slate-100 rounded-2xl border border-slate-200 p-4 space-y-2.5 overflow-x-auto">
             <div className="w-full flex flex-wrap items-center justify-between gap-2 px-1">
               <p className="text-xs font-black text-slate-700 uppercase flex items-center gap-1.5">
-                <Eye className="w-4 h-4 text-emerald-600" /> Bada Live Preview (A4 Page)
+                <Eye className="w-4 h-4 text-emerald-600" /> Live Preview (A4)
               </p>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div className="inline-flex items-center rounded-lg border border-slate-300 bg-white overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewZoom((z) => Math.max(0.75, +(z - 0.25).toFixed(2)))}
+                    className="p-1 text-slate-700 hover:bg-sky-50 border-r border-slate-200"
+                    title="Zoom Out"
+                  >
+                    <ZoomOut className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewZoom(1)}
+                    className="px-2 py-0.5 text-[10px] font-black text-slate-700 hover:bg-sky-50"
+                    title="Reset Zoom to 100%"
+                  >
+                    {Math.round(previewZoom * 100)}%
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewZoom((z) => Math.min(2.5, +(z + 0.25).toFixed(2)))}
+                    className="p-1 text-slate-700 hover:bg-sky-50 border-l border-slate-200"
+                    title="Zoom In"
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </button>
+                </div>
                 {selectedList.length === 2 && (
                   <div className="flex items-center gap-1">
                     {selectedList.map((asset) => (
@@ -620,9 +648,10 @@ export default function BulkStampSignModal({
               </div>
             </div>
 
+            <div className="w-full max-h-[520px] overflow-auto rounded-xl border border-slate-200 bg-slate-200/70 p-3 flex items-start justify-center">
             <div
               onPointerDown={() => setActivePreviewId(null)}
-              style={{ width: PREVIEW_W, height: PREVIEW_H }}
+              style={{ width: Math.round(PREVIEW_W * previewZoom), height: Math.round(PREVIEW_H * previewZoom) }}
               className="relative bg-white border border-slate-300 shadow-lg rounded-sm overflow-hidden select-none shrink-0"
             >
               <div className="p-6 space-y-3 opacity-25 pointer-events-none">
@@ -644,10 +673,10 @@ export default function BulkStampSignModal({
                     key={it.asset.id}
                     onPointerDown={(e) => startPreviewDrag(e, it)}
                     style={{
-                      left: it.x * PV_SCALE,
-                      top: it.y * PV_SCALE,
-                      width: it.w * PV_SCALE,
-                      height: it.h * PV_SCALE,
+                      left: it.x * effectiveScale,
+                      top: it.y * effectiveScale,
+                      width: it.w * effectiveScale,
+                      height: it.h * effectiveScale,
                       zIndex: isSelected ? 20 : 10,
                     }}
                     title="Drag karke move karein, 8 blue dots se chhota/bada/lamba/chauda karein"
@@ -684,6 +713,7 @@ export default function BulkStampSignModal({
                   </span>
                 </div>
               )}
+            </div>
             </div>
 
             <p className="text-[11px] text-slate-600 text-center font-bold flex items-center gap-1.5">
