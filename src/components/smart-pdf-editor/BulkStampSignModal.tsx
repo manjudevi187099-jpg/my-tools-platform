@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { Check, Layers, PenTool, Stamp, X } from 'lucide-react';
+import { Check, Eye, Layers, PenTool, Stamp, X } from 'lucide-react';
 import type { SavedAsset } from '../../lib/smart-pdf-editor/overlayTypes';
 
 export type BulkPosition =
@@ -13,10 +13,13 @@ export type BulkPosition =
   | 'bottom-center'
   | 'bottom-right';
 
+export type BulkLayoutMode = 'overlap' | 'side-by-side' | 'stacked';
+
 export interface BulkApplyPayload {
   assets: SavedAsset[];
   pageIndices: number[];
   position: BulkPosition;
+  layout: BulkLayoutMode;
   scale: number;
   margin: number;
 }
@@ -85,6 +88,7 @@ export default function BulkStampSignModal({
   const [pageMode, setPageMode] = useState<'all' | 'custom' | 'current' | 'first-last'>('all');
   const [customRange, setCustomRange] = useState(`1-${Math.max(1, totalPages)}`);
   const [position, setPosition] = useState<BulkPosition>('bottom-right');
+  const [layout, setLayout] = useState<BulkLayoutMode>('overlap');
   const [scalePct, setScalePct] = useState(100);
   const [margin, setMargin] = useState(28);
 
@@ -115,215 +119,354 @@ export default function BulkStampSignModal({
       assets: selectedList,
       pageIndices: targetPages,
       position,
+      layout,
       scale: scalePct / 100,
       margin,
     });
     onClose();
   };
 
+  // Compute Live Mini Page Preview (A4: 595 x 842 scaled to 170 x 240)
+  const pvScale = 170 / 595.28;
+  const scaleFactor = scalePct / 100;
+  const previewItems = (() => {
+    if (selectedList.length === 0) return [];
+    const pageW = 595.28;
+    const pageH = 841.89;
+    const gap = 10;
+    const sized = selectedList.map((asset) => ({
+      asset,
+      w: Math.max(24, Math.round(asset.width * scaleFactor)),
+      h: Math.max(18, Math.round(asset.height * scaleFactor)),
+    }));
+
+    let groupW = 0;
+    let groupH = 0;
+    if (layout === 'overlap' && sized.length === 2) {
+      groupW = Math.max(sized[0].w, sized[1].w);
+      groupH = Math.max(sized[0].h, sized[1].h);
+    } else if (layout === 'stacked' && sized.length === 2) {
+      groupW = Math.max(sized[0].w, sized[1].w);
+      groupH = sized[0].h + sized[1].h + 6;
+    } else {
+      groupW = sized.reduce((s, x) => s + x.w, 0) + gap * Math.max(0, sized.length - 1);
+      groupH = sized.reduce((m, x) => Math.max(m, x.h), 0);
+    }
+
+    let startX = margin;
+    if (position.endsWith('right')) startX = Math.max(8, pageW - margin - groupW);
+    else if (position.endsWith('center') || position === 'center') startX = Math.max(8, (pageW - groupW) / 2);
+
+    let baseY = Math.max(8, pageH - margin - groupH);
+    if (position.startsWith('top')) baseY = margin;
+    else if (position === 'center') baseY = Math.max(8, (pageH - groupH) / 2);
+
+    if (layout === 'overlap' && sized.length === 2) {
+      return sized.map(({ asset, w, h }) => ({
+        asset,
+        x: startX + (groupW - w) / 2,
+        y: baseY + (groupH - h) / 2,
+        w,
+        h,
+      }));
+    }
+    if (layout === 'stacked' && sized.length === 2) {
+      // Sign on top (index 1), Mohar below (index 0)
+      const sig = sized[1];
+      const st = sized[0];
+      return [
+        { asset: st.asset, x: startX + (groupW - st.w) / 2, y: baseY + sig.h + 6, w: st.w, h: st.h },
+        { asset: sig.asset, x: startX + (groupW - sig.w) / 2, y: baseY, w: sig.w, h: sig.h },
+      ];
+    }
+    let curX = startX;
+    return sized.map(({ asset, w, h }) => {
+      const item = { asset, x: curX, y: baseY + (groupH - h) / 2, w, h };
+      curX += w + gap;
+      return item;
+    });
+  })();
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl max-h-[92vh] overflow-y-auto">
         <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 sticky top-0 bg-white z-10">
           <h3 className="text-sm font-black text-slate-900 flex items-center gap-1.5">
-            <Layers className="w-4 h-4 text-emerald-600" /> Auto Sign + Mohar (All / Custom Pages)
+            <Layers className="w-4 h-4 text-emerald-600" /> Auto Sign + Mohar (Live Preview)
           </h3>
           <button type="button" onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-100">
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-4 space-y-4">
-          {/* 1. Pick Signature */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <p className="text-[11px] font-black text-slate-600 uppercase flex items-center gap-1">
-                <PenTool className="w-3.5 h-3.5 text-sky-600" /> 1. Signature Chunein (Optional)
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenSignModal();
-                }}
-                className="text-[11px] font-black text-sky-700 hover:underline"
-              >
-                + New Sign
-              </button>
-            </div>
-            {signatures.length === 0 ? (
-              <p className="text-xs text-slate-500 bg-slate-50 rounded-xl p-2.5 border border-dashed border-slate-200">
-                Abhi koi saved signature nahi hai. Upar "+ New Sign" se bana lein.
-              </p>
-            ) : (
-              <div className="grid grid-cols-3 gap-2">
+        <div className="p-4 grid grid-cols-1 md:grid-cols-12 gap-4">
+          {/* Left Controls */}
+          <div className="md:col-span-7 space-y-4">
+            {/* 1. Pick Signature */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <p className="text-[11px] font-black text-slate-600 uppercase flex items-center gap-1">
+                  <PenTool className="w-3.5 h-3.5 text-sky-600" /> 1. Signature Chunein
+                </p>
                 <button
                   type="button"
-                  onClick={() => setSelectedSigId('')}
-                  className={`h-14 rounded-xl border text-[11px] font-black ${
-                    selectedSigId === ''
-                      ? 'border-sky-500 bg-sky-50 text-sky-900'
-                      : 'border-slate-200 text-slate-500 hover:bg-slate-50'
-                  }`}
+                  onClick={() => {
+                    onClose();
+                    onOpenSignModal();
+                  }}
+                  className="text-[11px] font-black text-sky-700 hover:underline"
                 >
-                  None
+                  + New Sign
                 </button>
-                {signatures.map((sig) => (
+              </div>
+              {signatures.length === 0 ? (
+                <p className="text-xs text-slate-500 bg-slate-50 rounded-xl p-2.5 border border-dashed border-slate-200">
+                  Abhi koi saved signature nahi hai. "+ New Sign" se bana lein.
+                </p>
+              ) : (
+                <div className="grid grid-cols-3 gap-2">
                   <button
-                    key={sig.id}
                     type="button"
-                    onClick={() => setSelectedSigId(sig.id)}
-                    className={`h-14 rounded-xl border p-1.5 flex items-center justify-center overflow-hidden ${
-                      selectedSigId === sig.id
-                        ? 'border-sky-600 bg-sky-50 ring-2 ring-sky-300'
-                        : 'border-slate-200 hover:bg-slate-50'
+                    onClick={() => setSelectedSigId('')}
+                    className={`h-12 rounded-xl border text-[11px] font-black ${
+                      selectedSigId === ''
+                        ? 'border-sky-500 bg-sky-50 text-sky-900'
+                        : 'border-slate-200 text-slate-500 hover:bg-slate-50'
                     }`}
                   >
-                    <img src={sig.dataUrl} alt={sig.name} className="max-h-full max-w-full object-contain" />
+                    None
+                  </button>
+                  {signatures.map((sig) => (
+                    <button
+                      key={sig.id}
+                      type="button"
+                      onClick={() => setSelectedSigId(sig.id)}
+                      className={`h-12 rounded-xl border p-1 flex items-center justify-center overflow-hidden ${
+                        selectedSigId === sig.id
+                          ? 'border-sky-600 bg-sky-50 ring-2 ring-sky-300'
+                          : 'border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <img src={sig.dataUrl} alt={sig.name} className="max-h-full max-w-full object-contain" />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 2. Pick Mohar / Stamp / Manual Image */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <p className="text-[11px] font-black text-slate-600 uppercase flex items-center gap-1">
+                  <Stamp className="w-3.5 h-3.5 text-red-600" /> 2. Mohar / Manual Stamp Chunein
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenStampModal();
+                  }}
+                  className="text-[11px] font-black text-red-700 hover:underline"
+                >
+                  + Create / Upload Mohar
+                </button>
+              </div>
+              {stampsAndImages.length === 0 ? (
+                <p className="text-xs text-slate-500 bg-slate-50 rounded-xl p-2.5 border border-dashed border-slate-200">
+                  Abhi koi saved mohar nahi hai. "+ Create / Upload Mohar" se add karein.
+                </p>
+              ) : (
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedStampId('')}
+                    className={`h-12 rounded-xl border text-[11px] font-black ${
+                      selectedStampId === ''
+                        ? 'border-sky-500 bg-sky-50 text-sky-900'
+                        : 'border-slate-200 text-slate-500 hover:bg-slate-50'
+                    }`}
+                  >
+                    None
+                  </button>
+                  {stampsAndImages.map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => setSelectedStampId(st.id)}
+                      className={`h-12 rounded-xl border p-1 flex items-center justify-center overflow-hidden ${
+                        selectedStampId === st.id
+                          ? 'border-emerald-600 bg-emerald-50 ring-2 ring-emerald-300'
+                          : 'border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <img src={st.dataUrl} alt={st.name} className="max-h-full max-w-full object-contain" />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 3. Sign + Mohar Style (Overlap / Stacked / Side-by-Side) */}
+            {selectedList.length === 2 && (
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-black text-slate-600 uppercase">
+                  3. Sign + Mohar Style
+                </p>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[
+                    { id: 'overlap', label: 'Mohar ke Beech Sign' },
+                    { id: 'stacked', label: 'Mohar ke Upar Sign' },
+                    { id: 'side-by-side', label: 'Side by Side' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setLayout(opt.id as BulkLayoutMode)}
+                      className={`py-2 px-2 rounded-xl border text-[11px] font-black ${
+                        layout === opt.id
+                          ? 'bg-purple-600 text-white border-purple-600'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* 4. Pages Selection */}
+            <div className="space-y-2">
+              <p className="text-[11px] font-black text-slate-600 uppercase">Pages Chunein</p>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                {[
+                  { id: 'all', label: `All (${totalPages})` },
+                  { id: 'custom', label: 'Custom' },
+                  { id: 'first-last', label: 'First & Last' },
+                  { id: 'current', label: `Page ${currentPage + 1}` },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setPageMode(opt.id as any)}
+                    className={`py-1.5 px-2 rounded-xl border text-xs font-black ${
+                      pageMode === opt.id
+                        ? 'bg-sky-600 text-white border-sky-600'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    {opt.label}
                   </button>
                 ))}
               </div>
-            )}
-          </div>
-
-          {/* 2. Pick Mohar / Stamp / Image */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <p className="text-[11px] font-black text-slate-600 uppercase flex items-center gap-1">
-                <Stamp className="w-3.5 h-3.5 text-red-600" /> 2. Mohar / Stamp / Image Chunein (Optional)
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenStampModal();
-                }}
-                className="text-[11px] font-black text-red-700 hover:underline"
-              >
-                + New Stamp
-              </button>
+              {pageMode === 'custom' && (
+                <input
+                  type="text"
+                  value={customRange}
+                  onChange={(e) => setCustomRange(e.target.value)}
+                  placeholder="Example: 1, 3, 5-8"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900"
+                />
+              )}
             </div>
-            {stampsAndImages.length === 0 ? (
-              <p className="text-xs text-slate-500 bg-slate-50 rounded-xl p-2.5 border border-dashed border-slate-200">
-                Abhi koi saved mohar/image nahi hai. "+ New Stamp" ya Images se upload karein.
-              </p>
-            ) : (
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSelectedStampId('')}
-                  className={`h-14 rounded-xl border text-[11px] font-black ${
-                    selectedStampId === ''
-                      ? 'border-sky-500 bg-sky-50 text-sky-900'
-                      : 'border-slate-200 text-slate-500 hover:bg-slate-50'
-                  }`}
-                >
-                  None
-                </button>
-                {stampsAndImages.map((st) => (
+
+            {/* 5. Position + Size */}
+            <div className="space-y-2">
+              <p className="text-[11px] font-black text-slate-600 uppercase">Page Position</p>
+              <div className="grid grid-cols-3 gap-1.5">
+                {POSITIONS.map((pos) => (
                   <button
-                    key={st.id}
+                    key={pos.id}
                     type="button"
-                    onClick={() => setSelectedStampId(st.id)}
-                    className={`h-14 rounded-xl border p-1.5 flex items-center justify-center overflow-hidden ${
-                      selectedStampId === st.id
-                        ? 'border-emerald-600 bg-emerald-50 ring-2 ring-emerald-300'
-                        : 'border-slate-200 hover:bg-slate-50'
+                    onClick={() => setPosition(pos.id)}
+                    className={`py-1.5 px-2 rounded-xl border text-[11px] font-black ${
+                      pos.id === 'center' ? 'col-span-3' : ''
+                    } ${
+                      position === pos.id
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                     }`}
                   >
-                    <img src={st.dataUrl} alt={st.name} className="max-h-full max-w-full object-contain" />
+                    {pos.label}
                   </button>
                 ))}
               </div>
-            )}
-          </div>
-
-          {/* 3. Pages Selection */}
-          <div className="space-y-2">
-            <p className="text-[11px] font-black text-slate-600 uppercase">3. Kin Pages Par Lagana Hai?</p>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-              {[
-                { id: 'all', label: `All (${totalPages})` },
-                { id: 'custom', label: 'Custom Pages' },
-                { id: 'first-last', label: 'First & Last' },
-                { id: 'current', label: `Page ${currentPage + 1}` },
-              ].map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setPageMode(opt.id as any)}
-                  className={`py-2 px-2 rounded-xl border text-xs font-black ${
-                    pageMode === opt.id
-                      ? 'bg-sky-600 text-white border-sky-600'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
             </div>
-            {pageMode === 'custom' && (
-              <input
-                type="text"
-                value={customRange}
-                onChange={(e) => setCustomRange(e.target.value)}
-                placeholder="Example: 1, 3, 5-8"
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-900"
-              />
-            )}
+
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block text-[10px] font-black text-slate-500 uppercase">
+                Size ({scalePct}%)
+                <input
+                  type="range"
+                  min={50}
+                  max={150}
+                  step={5}
+                  value={scalePct}
+                  onChange={(e) => setScalePct(Number(e.target.value))}
+                  className="mt-1 w-full"
+                />
+              </label>
+              <label className="block text-[10px] font-black text-slate-500 uppercase">
+                Edge Margin ({margin}px)
+                <input
+                  type="range"
+                  min={12}
+                  max={80}
+                  step={2}
+                  value={margin}
+                  onChange={(e) => setMargin(Number(e.target.value))}
+                  className="mt-1 w-full"
+                />
+              </label>
+            </div>
           </div>
 
-          {/* 4. Position Selection */}
-          <div className="space-y-2">
-            <p className="text-[11px] font-black text-slate-600 uppercase">
-              4. Page Par Kahan Chipkana Hai? (Baad mein mouse se bhi move/fit kar sakte hain)
+          {/* Right: Live Page Preview */}
+          <div className="md:col-span-5 flex flex-col items-center justify-center bg-slate-100 rounded-2xl border border-slate-200 p-4 space-y-2">
+            <p className="text-[11px] font-black text-slate-600 uppercase flex items-center gap-1">
+              <Eye className="w-3.5 h-3.5 text-emerald-600" /> Live Page Preview
             </p>
-            <div className="grid grid-cols-3 gap-1.5">
-              {POSITIONS.map((pos) => (
-                <button
-                  key={pos.id}
-                  type="button"
-                  onClick={() => setPosition(pos.id)}
-                  className={`py-2 px-2 rounded-xl border text-[11px] font-black ${
-                    pos.id === 'center' ? 'col-span-3' : ''
-                  } ${
-                    position === pos.id
-                      ? 'bg-emerald-600 text-white border-emerald-600'
-                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                  }`}
-                >
-                  {pos.label}
-                </button>
-              ))}
-            </div>
-          </div>
+            <div
+              style={{ width: 170, height: 240 }}
+              className="relative bg-white border border-slate-300 shadow-md rounded-sm overflow-hidden"
+            >
+              {/* Dummy document lines for realistic preview */}
+              <div className="p-3 space-y-2 opacity-30 pointer-events-none">
+                <div className="h-2 w-2/3 bg-slate-400 rounded" />
+                <div className="h-1.5 w-full bg-slate-300 rounded" />
+                <div className="h-1.5 w-5/6 bg-slate-300 rounded" />
+                <div className="h-1.5 w-full bg-slate-300 rounded" />
+                <div className="h-1.5 w-4/5 bg-slate-300 rounded" />
+                <div className="h-1.5 w-full bg-slate-300 rounded mt-4" />
+                <div className="h-1.5 w-3/4 bg-slate-300 rounded" />
+              </div>
 
-          {/* 5. Size & Margin */}
-          <div className="grid grid-cols-2 gap-3">
-            <label className="block text-[10px] font-black text-slate-500 uppercase">
-              Size ({scalePct}%)
-              <input
-                type="range"
-                min={50}
-                max={150}
-                step={5}
-                value={scalePct}
-                onChange={(e) => setScalePct(Number(e.target.value))}
-                className="mt-1 w-full"
-              />
-            </label>
-            <label className="block text-[10px] font-black text-slate-500 uppercase">
-              Edge Margin ({margin}px)
-              <input
-                type="range"
-                min={12}
-                max={80}
-                step={2}
-                value={margin}
-                onChange={(e) => setMargin(Number(e.target.value))}
-                className="mt-1 w-full"
-              />
-            </label>
+              {previewItems.map((it, idx) => (
+                <img
+                  key={idx}
+                  src={it.asset.dataUrl}
+                  alt={it.asset.name}
+                  style={{
+                    left: it.x * pvScale,
+                    top: it.y * pvScale,
+                    width: it.w * pvScale,
+                    height: it.h * pvScale,
+                  }}
+                  className="absolute object-contain pointer-events-none"
+                />
+              ))}
+
+              {previewItems.length === 0 && (
+                <div className="absolute inset-0 flex items-center justify-center p-4 text-center">
+                  <span className="text-[10px] font-bold text-slate-400">
+                    Left se Signature ya Mohar select karein — live preview yahan dikhega
+                  </span>
+                </div>
+              )}
+            </div>
+            <p className="text-[10px] text-slate-500 text-center font-medium">
+              Apply karne ke baad kisi bhi page par mouse se bhi fine-tune kar sakte hain.
+            </p>
           </div>
         </div>
 

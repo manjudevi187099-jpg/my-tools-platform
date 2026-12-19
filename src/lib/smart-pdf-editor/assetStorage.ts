@@ -118,7 +118,9 @@ export function buildStampDataUrl(opts: {
 
   ctx.font = '900 44px "Noto Sans Devanagari", Arial, sans-serif';
   const textW = Math.ceil(ctx.measureText(label).width);
-  const w = Math.max(240, textW + 68);
+  ctx.font = '700 18px "Noto Sans Devanagari", Arial, sans-serif';
+  const subW = sub ? Math.ceil(ctx.measureText(sub).width) : 0;
+  const w = Math.max(240, Math.max(textW, subW) + 76);
   const h = sub ? 116 : 88;
   canvas.width = w;
   canvas.height = h;

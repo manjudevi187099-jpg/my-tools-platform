@@ -1043,32 +1043,64 @@ export default function SmartPdfEditorApp() {
         w: Math.max(24, Math.round(asset.width * payload.scale)),
         h: Math.max(18, Math.round(asset.height * payload.scale)),
       }));
-      const totalW = sized.reduce((s, x) => s + x.w, 0) + gap * Math.max(0, sized.length - 1);
-      const maxH = sized.reduce((m, x) => Math.max(m, x.h), 0);
+      let groupW = 0;
+      let groupH = 0;
+      if (payload.layout === 'overlap' && sized.length === 2) {
+        groupW = Math.max(sized[0].w, sized[1].w);
+        groupH = Math.max(sized[0].h, sized[1].h);
+      } else if (payload.layout === 'stacked' && sized.length === 2) {
+        groupW = Math.max(sized[0].w, sized[1].w);
+        groupH = sized[0].h + sized[1].h + 6;
+      } else {
+        groupW = sized.reduce((s, x) => s + x.w, 0) + gap * Math.max(0, sized.length - 1);
+        groupH = sized.reduce((m, x) => Math.max(m, x.h), 0);
+      }
 
       let startX = payload.margin;
       if (payload.position.endsWith('right')) {
-        startX = Math.max(8, pageW - payload.margin - totalW);
+        startX = Math.max(8, pageW - payload.margin - groupW);
       } else if (payload.position.endsWith('center') || payload.position === 'center') {
-        startX = Math.max(8, (pageW - totalW) / 2);
+        startX = Math.max(8, (pageW - groupW) / 2);
       }
 
-      let baseY = Math.max(8, pageH - payload.margin - maxH);
+      let baseY = Math.max(8, pageH - payload.margin - groupH);
       if (payload.position.startsWith('top')) {
         baseY = payload.margin;
       } else if (payload.position === 'center') {
-        baseY = Math.max(8, (pageH - maxH) / 2);
+        baseY = Math.max(8, (pageH - groupH) / 2);
       }
 
-      let curX = startX;
-      sized.forEach(({ asset, w, h }, aIdx) => {
-        const yOff = baseY + (maxH - h) / 2;
+      const placed: Array<{ asset: SavedAsset; x: number; y: number; w: number; h: number }> = [];
+      if (payload.layout === 'overlap' && sized.length === 2) {
+        sized.forEach(({ asset, w, h }) => {
+          placed.push({
+            asset,
+            x: startX + (groupW - w) / 2,
+            y: baseY + (groupH - h) / 2,
+            w,
+            h,
+          });
+        });
+      } else if (payload.layout === 'stacked' && sized.length === 2) {
+        const st = sized[0];
+        const sig = sized[1];
+        placed.push({ asset: st.asset, x: startX + (groupW - st.w) / 2, y: baseY + sig.h + 6, w: st.w, h: st.h });
+        placed.push({ asset: sig.asset, x: startX + (groupW - sig.w) / 2, y: baseY, w: sig.w, h: sig.h });
+      } else {
+        let curX = startX;
+        sized.forEach(({ asset, w, h }) => {
+          placed.push({ asset, x: curX, y: baseY + (groupH - h) / 2, w, h });
+          curX += w + gap;
+        });
+      }
+
+      placed.forEach(({ asset, x, y, w, h }, aIdx) => {
         newItems.push({
           id: `ov-bulk-${baseTs}-${pNum}-${aIdx}`,
           pageId: slot.id,
           kind: asset.category === 'signature' ? 'signature' : 'image',
-          x: Math.round(curX * 10) / 10,
-          y: Math.round(yOff * 10) / 10,
+          x: Math.round(x * 10) / 10,
+          y: Math.round(y * 10) / 10,
           width: w,
           height: h,
           color: '#111827',
@@ -1078,7 +1110,6 @@ export default function SmartPdfEditorApp() {
           lockAspect: true,
           imageDataUrl: asset.dataUrl,
         });
-        curX += w + gap;
       });
     });
 
