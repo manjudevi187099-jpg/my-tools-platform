@@ -459,7 +459,7 @@ export default function SmartPdfEditorApp() {
     const sampled =
       !selectedBlock.edited && !selectedBlock.isUserAdded
         ? sampleBlockColorsFromCanvas(
-            canvasMapRef.current[selectedBlock.pageId || activePageId] || canvasRef.current,
+            canvasMapRef.current[selectedBlock.pageId || pageSlots.find((s) => s.sourcePageIndex === selectedBlock.pageIndex)?.id || activePageId] || canvasRef.current,
             selectedBlock.x,
             selectedBlock.y,
             selectedBlock.width,
@@ -601,7 +601,12 @@ export default function SmartPdfEditorApp() {
       setCurrentPage(slotIndex);
     }
     setSelectedBlockId(blk.id);
-    const targetCanvas = canvasMapRef.current[pageId || blk.pageId || activePageId] || canvasRef.current;
+    const resolvedPageId =
+      pageId ||
+      blk.pageId ||
+      pageSlots.find((s) => s.sourcePageIndex === blk.pageIndex)?.id ||
+      activePageId;
+    const targetCanvas = canvasMapRef.current[resolvedPageId] || canvasRef.current;
     if (!blk.edited && !blk.isUserAdded && targetCanvas) {
       const sampled = sampleBlockColorsFromCanvas(
         targetCanvas,

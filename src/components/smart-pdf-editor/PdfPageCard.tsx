@@ -293,7 +293,7 @@ export default function PdfPageCard({
                     top: `${b.y * zoom}px`,
                     width: `${b.width * zoom}px`,
                     minHeight: `${b.height * zoom}px`,
-                    backgroundColor: showLiveOverlay && !b.isUserAdded ? b.bgColor : 'transparent',
+                    backgroundColor: showLiveOverlay ? b.bgColor : 'transparent',
                     color: b.color,
                     fontFamily: b.fontFamily,
                     fontSize: `${b.fontSize * zoom}px`,
@@ -313,30 +313,7 @@ export default function PdfPageCard({
                         : 'z-10'
                   }`}
                 >
-                  {showLiveOverlay ? (
-                    (() => {
-                      const rawLen = Math.max(1, (b.rawText || '').trim().length);
-                      const curLen = Math.max(1, (b.text || '').trim().length);
-                      const fitScale =
-                        !b.isUserAdded && curLen > rawLen
-                          ? Math.max(0.72, Math.min(1, rawLen / curLen))
-                          : 1;
-                      return (
-                        <span
-                          style={{
-                            backgroundColor: b.isUserAdded ? b.bgColor : 'transparent',
-                            display: 'inline-block',
-                            transformOrigin: 'left center',
-                            transform: fitScale < 1 ? `scaleX(${fitScale.toFixed(3)})` : undefined,
-                          }}
-                        >
-                          {b.text}
-                        </span>
-                      );
-                    })()
-                  ) : (
-                    ''
-                  )}
+                  {showLiveOverlay ? b.text : ''}
                 </div>
               );
             })}
