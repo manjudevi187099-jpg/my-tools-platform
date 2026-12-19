@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { Check, Eye, Layers, PenTool, Stamp, X } from 'lucide-react';
+import { Check, Eye, Layers, Move, PenTool, RotateCcw, Stamp, X } from 'lucide-react';
 import type { SavedAsset } from '../../lib/smart-pdf-editor/overlayTypes';
 
 export type BulkPosition =
@@ -15,6 +15,14 @@ export type BulkPosition =
 
 export type BulkLayoutMode = 'overlap' | 'side-by-side' | 'stacked';
 
+export interface BulkPlacedAsset {
+  asset: SavedAsset;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export interface BulkApplyPayload {
   assets: SavedAsset[];
   pageIndices: number[];
@@ -22,6 +30,7 @@ export interface BulkApplyPayload {
   layout: BulkLayoutMode;
   scale: number;
   margin: number;
+  customPlacements?: BulkPlacedAsset[];
 }
 
 interface Props {
@@ -32,6 +41,7 @@ interface Props {
   savedAssets: SavedAsset[];
   onOpenSignModal: () => void;
   onOpenStampModal: () => void;
+  onDeleteAsset: (id: string) => void;
   onApply: (payload: BulkApplyPayload) => void;
 }
 
@@ -64,6 +74,12 @@ const POSITIONS: Array<{ id: BulkPosition; label: string }> = [
   { id: 'bottom-right', label: 'Bottom Right' },
 ];
 
+const PREVIEW_W = 200;
+const PREVIEW_H = 283;
+const A4_W = 595.28;
+const A4_H = 841.89;
+const PV_SCALE = PREVIEW_W / A4_W;
+
 export default function BulkStampSignModal({
   open,
   onClose,
@@ -72,6 +88,7 @@ export default function BulkStampSignModal({
   savedAssets,
   onOpenSignModal,
   onOpenStampModal,
+  onDeleteAsset,
   onApply,
 }: Props) {
   const signatures = useMemo(
@@ -91,6 +108,7 @@ export default function BulkStampSignModal({
   const [layout, setLayout] = useState<BulkLayoutMode>('overlap');
   const [scalePct, setScalePct] = useState(100);
   const [margin, setMargin] = useState(28);
+  const [manualOffsets, setManualOffsets] = useState<Record<string, { dx: number; dy: number }>>({});
 
   const activeSig = signatures.find((s) => s.id === selectedSigId) || null;
   const activeStamp = stampsAndImages.find((s) => s.id === selectedStampId) || null;
@@ -112,27 +130,12 @@ export default function BulkStampSignModal({
 
   const selectedList = [activeStamp, activeSig].filter((x): x is SavedAsset => Boolean(x));
   const canApply = selectedList.length > 0 && targetPages.length > 0;
+  const hasManualDrag = Object.keys(manualOffsets).length > 0;
 
-  const handleConfirm = () => {
-    if (!canApply) return;
-    onApply({
-      assets: selectedList,
-      pageIndices: targetPages,
-      position,
-      layout,
-      scale: scalePct / 100,
-      margin,
-    });
-    onClose();
-  };
-
-  // Compute Live Mini Page Preview (A4: 595 x 842 scaled to 170 x 240)
-  const pvScale = 170 / 595.28;
+  // Compute Base + Mouse-Dragged Preview Placements (in A4 PDF points)
   const scaleFactor = scalePct / 100;
-  const previewItems = (() => {
+  const previewItems: BulkPlacedAsset[] = (() => {
     if (selectedList.length === 0) return [];
-    const pageW = 595.28;
-    const pageH = 841.89;
     const gap = 10;
     const sized = selectedList.map((asset) => ({
       asset,
@@ -154,38 +157,85 @@ export default function BulkStampSignModal({
     }
 
     let startX = margin;
-    if (position.endsWith('right')) startX = Math.max(8, pageW - margin - groupW);
-    else if (position.endsWith('center') || position === 'center') startX = Math.max(8, (pageW - groupW) / 2);
+    if (position.endsWith('right')) startX = Math.max(8, A4_W - margin - groupW);
+    else if (position.endsWith('center') || position === 'center') startX = Math.max(8, (A4_W - groupW) / 2);
 
-    let baseY = Math.max(8, pageH - margin - groupH);
+    let baseY = Math.max(8, A4_H - margin - groupH);
     if (position.startsWith('top')) baseY = margin;
-    else if (position === 'center') baseY = Math.max(8, (pageH - groupH) / 2);
+    else if (position === 'center') baseY = Math.max(8, (A4_H - groupH) / 2);
 
+    let basePlaced: BulkPlacedAsset[] = [];
     if (layout === 'overlap' && sized.length === 2) {
-      return sized.map(({ asset, w, h }) => ({
+      basePlaced = sized.map(({ asset, w, h }) => ({
         asset,
         x: startX + (groupW - w) / 2,
         y: baseY + (groupH - h) / 2,
         w,
         h,
       }));
-    }
-    if (layout === 'stacked' && sized.length === 2) {
-      // Sign on top (index 1), Mohar below (index 0)
+    } else if (layout === 'stacked' && sized.length === 2) {
       const sig = sized[1];
       const st = sized[0];
-      return [
+      basePlaced = [
         { asset: st.asset, x: startX + (groupW - st.w) / 2, y: baseY + sig.h + 6, w: st.w, h: st.h },
         { asset: sig.asset, x: startX + (groupW - sig.w) / 2, y: baseY, w: sig.w, h: sig.h },
       ];
+    } else {
+      let curX = startX;
+      basePlaced = sized.map(({ asset, w, h }) => {
+        const item = { asset, x: curX, y: baseY + (groupH - h) / 2, w, h };
+        curX += w + gap;
+        return item;
+      });
     }
-    let curX = startX;
-    return sized.map(({ asset, w, h }) => {
-      const item = { asset, x: curX, y: baseY + (groupH - h) / 2, w, h };
-      curX += w + gap;
-      return item;
+
+    return basePlaced.map((it) => {
+      const off = manualOffsets[it.asset.id];
+      if (!off) return it;
+      return {
+        ...it,
+        x: Math.max(0, Math.min(A4_W - it.w, it.x + off.dx)),
+        y: Math.max(0, Math.min(A4_H - it.h, it.y + off.dy)),
+      };
     });
   })();
+
+  const startPreviewDrag = (e: React.PointerEvent, assetId: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const orig = manualOffsets[assetId] || { dx: 0, dy: 0 };
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = (ev.clientX - startX) / PV_SCALE;
+      const dy = (ev.clientY - startY) / PV_SCALE;
+      setManualOffsets((prev) => ({
+        ...prev,
+        [assetId]: { dx: orig.dx + dx, dy: orig.dy + dy },
+      }));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const handleConfirm = () => {
+    if (!canApply) return;
+    onApply({
+      assets: selectedList,
+      pageIndices: targetPages,
+      position,
+      layout,
+      scale: scalePct / 100,
+      margin,
+      customPlacements: previewItems,
+    });
+    onClose();
+  };
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
@@ -237,18 +287,31 @@ export default function BulkStampSignModal({
                     None
                   </button>
                   {signatures.map((sig) => (
-                    <button
-                      key={sig.id}
-                      type="button"
-                      onClick={() => setSelectedSigId(sig.id)}
-                      className={`h-12 rounded-xl border p-1 flex items-center justify-center overflow-hidden ${
-                        selectedSigId === sig.id
-                          ? 'border-sky-600 bg-sky-50 ring-2 ring-sky-300'
-                          : 'border-slate-200 hover:bg-slate-50'
-                      }`}
-                    >
-                      <img src={sig.dataUrl} alt={sig.name} className="max-h-full max-w-full object-contain" />
-                    </button>
+                    <div key={sig.id} className="relative group">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSigId(sig.id)}
+                        className={`w-full h-12 rounded-xl border p-1 flex items-center justify-center overflow-hidden ${
+                          selectedSigId === sig.id
+                            ? 'border-sky-600 bg-sky-50 ring-2 ring-sky-300'
+                            : 'border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        <img src={sig.dataUrl} alt={sig.name} className="max-h-full max-w-full object-contain" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (selectedSigId === sig.id) setSelectedSigId('');
+                          onDeleteAsset(sig.id);
+                        }}
+                        className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-red-600 text-white flex items-center justify-center shadow-sm hover:bg-red-700"
+                        title="Delete saved signature"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
                   ))}
                 </div>
               )}
@@ -289,24 +352,37 @@ export default function BulkStampSignModal({
                     None
                   </button>
                   {stampsAndImages.map((st) => (
-                    <button
-                      key={st.id}
-                      type="button"
-                      onClick={() => setSelectedStampId(st.id)}
-                      className={`h-12 rounded-xl border p-1 flex items-center justify-center overflow-hidden ${
-                        selectedStampId === st.id
-                          ? 'border-emerald-600 bg-emerald-50 ring-2 ring-emerald-300'
-                          : 'border-slate-200 hover:bg-slate-50'
-                      }`}
-                    >
-                      <img src={st.dataUrl} alt={st.name} className="max-h-full max-w-full object-contain" />
-                    </button>
+                    <div key={st.id} className="relative group">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedStampId(st.id)}
+                        className={`w-full h-12 rounded-xl border p-1 flex items-center justify-center overflow-hidden ${
+                          selectedStampId === st.id
+                            ? 'border-emerald-600 bg-emerald-50 ring-2 ring-emerald-300'
+                            : 'border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        <img src={st.dataUrl} alt={st.name} className="max-h-full max-w-full object-contain" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (selectedStampId === st.id) setSelectedStampId('');
+                          onDeleteAsset(st.id);
+                        }}
+                        className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-red-600 text-white flex items-center justify-center shadow-sm hover:bg-red-700"
+                        title="Delete saved mohar"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
                   ))}
                 </div>
               )}
             </div>
 
-            {/* 3. Sign + Mohar Style (Overlap / Stacked / Side-by-Side) */}
+            {/* 3. Sign + Mohar Style */}
             {selectedList.length === 2 && (
               <div className="space-y-1.5">
                 <p className="text-[11px] font-black text-slate-600 uppercase">
@@ -321,7 +397,10 @@ export default function BulkStampSignModal({
                     <button
                       key={opt.id}
                       type="button"
-                      onClick={() => setLayout(opt.id as BulkLayoutMode)}
+                      onClick={() => {
+                        setLayout(opt.id as BulkLayoutMode);
+                        setManualOffsets({});
+                      }}
                       className={`py-2 px-2 rounded-xl border text-[11px] font-black ${
                         layout === opt.id
                           ? 'bg-purple-600 text-white border-purple-600'
@@ -378,7 +457,10 @@ export default function BulkStampSignModal({
                   <button
                     key={pos.id}
                     type="button"
-                    onClick={() => setPosition(pos.id)}
+                    onClick={() => {
+                      setPosition(pos.id);
+                      setManualOffsets({});
+                    }}
                     className={`py-1.5 px-2 rounded-xl border text-[11px] font-black ${
                       pos.id === 'center' ? 'col-span-3' : ''
                     } ${
@@ -414,58 +496,80 @@ export default function BulkStampSignModal({
                   max={80}
                   step={2}
                   value={margin}
-                  onChange={(e) => setMargin(Number(e.target.value))}
+                  onChange={(e) => {
+                    setMargin(Number(e.target.value));
+                    setManualOffsets({});
+                  }}
                   className="mt-1 w-full"
                 />
               </label>
             </div>
           </div>
 
-          {/* Right: Live Page Preview */}
-          <div className="md:col-span-5 flex flex-col items-center justify-center bg-slate-100 rounded-2xl border border-slate-200 p-4 space-y-2">
-            <p className="text-[11px] font-black text-slate-600 uppercase flex items-center gap-1">
-              <Eye className="w-3.5 h-3.5 text-emerald-600" /> Live Page Preview
-            </p>
+          {/* Right: Interactive Mouse-Draggable Live Page Preview */}
+          <div className="md:col-span-5 flex flex-col items-center justify-center bg-slate-100 rounded-2xl border border-slate-200 p-3 space-y-2">
+            <div className="w-full flex items-center justify-between px-1">
+              <p className="text-[11px] font-black text-slate-600 uppercase flex items-center gap-1">
+                <Eye className="w-3.5 h-3.5 text-emerald-600" /> Live Preview
+              </p>
+              {hasManualDrag && (
+                <button
+                  type="button"
+                  onClick={() => setManualOffsets({})}
+                  className="inline-flex items-center gap-1 text-[10px] font-black text-sky-700 hover:underline"
+                >
+                  <RotateCcw className="w-3 h-3" /> Reset
+                </button>
+              )}
+            </div>
+
             <div
-              style={{ width: 170, height: 240 }}
-              className="relative bg-white border border-slate-300 shadow-md rounded-sm overflow-hidden"
+              style={{ width: PREVIEW_W, height: PREVIEW_H }}
+              className="relative bg-white border border-slate-300 shadow-md rounded-sm overflow-hidden select-none"
             >
-              {/* Dummy document lines for realistic preview */}
-              <div className="p-3 space-y-2 opacity-30 pointer-events-none">
-                <div className="h-2 w-2/3 bg-slate-400 rounded" />
+              <div className="p-3.5 space-y-2 opacity-25 pointer-events-none">
+                <div className="h-2.5 w-2/3 bg-slate-400 rounded" />
                 <div className="h-1.5 w-full bg-slate-300 rounded" />
                 <div className="h-1.5 w-5/6 bg-slate-300 rounded" />
                 <div className="h-1.5 w-full bg-slate-300 rounded" />
                 <div className="h-1.5 w-4/5 bg-slate-300 rounded" />
-                <div className="h-1.5 w-full bg-slate-300 rounded mt-4" />
+                <div className="h-1.5 w-full bg-slate-300 rounded mt-5" />
                 <div className="h-1.5 w-3/4 bg-slate-300 rounded" />
               </div>
 
-              {previewItems.map((it, idx) => (
-                <img
-                  key={idx}
-                  src={it.asset.dataUrl}
-                  alt={it.asset.name}
+              {previewItems.map((it) => (
+                <div
+                  key={it.asset.id}
+                  onPointerDown={(e) => startPreviewDrag(e, it.asset.id)}
                   style={{
-                    left: it.x * pvScale,
-                    top: it.y * pvScale,
-                    width: it.w * pvScale,
-                    height: it.h * pvScale,
+                    left: it.x * PV_SCALE,
+                    top: it.y * PV_SCALE,
+                    width: it.w * PV_SCALE,
+                    height: it.h * PV_SCALE,
                   }}
-                  className="absolute object-contain pointer-events-none"
-                />
+                  title="Mouse se drag karke exact fit karein"
+                  className="absolute cursor-move border border-dashed border-sky-500/80 hover:border-emerald-600 hover:bg-emerald-50/20 rounded-xs"
+                >
+                  <img
+                    src={it.asset.dataUrl}
+                    alt={it.asset.name}
+                    draggable={false}
+                    className="w-full h-full object-contain pointer-events-none"
+                  />
+                </div>
               ))}
 
               {previewItems.length === 0 && (
                 <div className="absolute inset-0 flex items-center justify-center p-4 text-center">
                   <span className="text-[10px] font-bold text-slate-400">
-                    Left se Signature ya Mohar select karein — live preview yahan dikhega
+                    Left se Signature ya Mohar select karein - preview yahan dikhega
                   </span>
                 </div>
               )}
             </div>
-            <p className="text-[10px] text-slate-500 text-center font-medium">
-              Apply karne ke baad kisi bhi page par mouse se bhi fine-tune kar sakte hain.
+
+            <p className="text-[10px] text-slate-600 text-center font-bold flex items-center gap-1">
+              <Move className="w-3 h-3 text-sky-600 shrink-0" /> Preview mein mouse se drag karke exact fit set karein
             </p>
           </div>
         </div>

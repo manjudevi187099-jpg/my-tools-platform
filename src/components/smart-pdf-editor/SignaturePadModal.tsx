@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Eraser, PenTool, Type, Upload, X } from 'lucide-react';
+import { Check, Eraser, PenTool, Sparkles, Type, Upload, X } from 'lucide-react';
+import { removeWhiteBackgroundFromDataUrl } from '../../lib/smart-pdf-editor/assetStorage';
 
 interface Props {
   open: boolean;
@@ -13,7 +14,10 @@ export default function SignaturePadModal({ open, onClose, onSave }: Props) {
   const [tab, setTab] = useState<'draw' | 'type' | 'upload'>('draw');
   const [penColor, setPenColor] = useState('#1d4ed8');
   const [typedName, setTypedName] = useState('');
-  const [uploadedUrl, setUploadedUrl] = useState<string | null>(null);
+  const [uploadedRawUrl, setUploadedRawUrl] = useState<string | null>(null);
+  const [uploadedCleanUrl, setUploadedCleanUrl] = useState<string | null>(null);
+  const [removeBg, setRemoveBg] = useState(true);
+  const [bgThreshold, setBgThreshold] = useState(200);
   const [hasStroke, setHasStroke] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -28,6 +32,17 @@ export default function SignaturePadModal({ open, onClose, onSave }: Props) {
     ctx.clearRect(0, 0, c.width, c.height);
     setHasStroke(false);
   }, [open, tab]);
+
+  useEffect(() => {
+    if (!uploadedRawUrl || !removeBg) return;
+    let active = true;
+    removeWhiteBackgroundFromDataUrl(uploadedRawUrl, bgThreshold).then((cleaned) => {
+      if (active) setUploadedCleanUrl(cleaned);
+    });
+    return () => {
+      active = false;
+    };
+  }, [uploadedRawUrl, removeBg, bgThreshold]);
 
   if (!open) return null;
 
@@ -77,6 +92,8 @@ export default function SignaturePadModal({ open, onClose, onSave }: Props) {
     setHasStroke(false);
   };
 
+  const activeUploadUrl = removeBg ? uploadedCleanUrl || uploadedRawUrl : uploadedRawUrl;
+
   const handleSave = () => {
     if (tab === 'draw') {
       if (!canvasRef.current || !hasStroke) return;
@@ -99,8 +116,8 @@ export default function SignaturePadModal({ open, onClose, onSave }: Props) {
       onClose();
       return;
     }
-    if (tab === 'upload' && uploadedUrl) {
-      onSave(uploadedUrl);
+    if (tab === 'upload' && activeUploadUrl) {
+      onSave(activeUploadUrl);
       onClose();
     }
   };
@@ -108,7 +125,11 @@ export default function SignaturePadModal({ open, onClose, onSave }: Props) {
   const handleUploadFile = (file?: File) => {
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => setUploadedUrl(String(reader.result || ''));
+    reader.onload = () => {
+      const raw = String(reader.result || '');
+      setUploadedRawUrl(raw);
+      setUploadedCleanUrl(null);
+    };
     reader.readAsDataURL(file);
   };
 
@@ -214,17 +235,72 @@ export default function SignaturePadModal({ open, onClose, onSave }: Props) {
           )}
 
           {tab === 'upload' && (
-            <div className="space-y-2">
-              <input
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                onChange={(e) => handleUploadFile(e.target.files?.[0])}
-                className="w-full text-xs font-bold"
-              />
-              {uploadedUrl && (
-                <div className="h-28 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-center p-2">
-                  <img src={uploadedUrl} alt="Signature" className="max-h-full max-w-full object-contain" />
-                </div>
+            <div className="space-y-3">
+              <label className="block w-full p-3 rounded-xl border-2 border-dashed border-purple-300 bg-purple-50/50 hover:bg-purple-50 text-center cursor-pointer">
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={(e) => handleUploadFile(e.target.files?.[0])}
+                  className="hidden"
+                />
+                <span className="text-xs font-black text-purple-800 flex items-center justify-center gap-1.5">
+                  <Upload className="w-4 h-4" /> Signature Photo / PNG Select Karein
+                </span>
+              </label>
+
+              {uploadedRawUrl && (
+                <>
+                  <div className="space-y-1.5">
+                    <p className="text-[10px] font-black text-slate-500 uppercase">
+                      Format Chunein (Background Remove karna hai?)
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setRemoveBg(true)}
+                        className={`py-2 px-2.5 rounded-xl border text-xs font-black flex items-center justify-center gap-1 ${
+                          removeBg
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        <Sparkles className="w-3.5 h-3.5" /> PNG Remove BG
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRemoveBg(false)}
+                        className={`py-2 px-2.5 rounded-xl border text-xs font-black ${
+                          !removeBg
+                            ? 'bg-sky-600 text-white border-sky-600'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        Same Format (Original)
+                      </button>
+                    </div>
+                  </div>
+
+                  {removeBg && (
+                    <label className="block text-[10px] font-black text-slate-500 uppercase">
+                      BG Clean Strength ({bgThreshold})
+                      <input
+                        type="range"
+                        min={150}
+                        max={242}
+                        step={2}
+                        value={bgThreshold}
+                        onChange={(e) => setBgThreshold(Number(e.target.value))}
+                        className="mt-1 w-full"
+                      />
+                    </label>
+                  )}
+
+                  <div className="h-28 rounded-xl bg-slate-100 border border-dashed border-slate-300 flex items-center justify-center p-2">
+                    {activeUploadUrl && (
+                      <img src={activeUploadUrl} alt="Signature" className="max-h-full max-w-full object-contain" />
+                    )}
+                  </div>
+                </>
               )}
             </div>
           )}
@@ -240,8 +316,9 @@ export default function SignaturePadModal({ open, onClose, onSave }: Props) {
           </button>
           <button
             type="button"
+            disabled={tab === 'upload' && !activeUploadUrl}
             onClick={handleSave}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-black"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-40 text-white text-xs font-black"
           >
             <Check className="w-3.5 h-3.5" /> Place Signature
           </button>

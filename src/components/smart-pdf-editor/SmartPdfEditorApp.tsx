@@ -1038,6 +1038,29 @@ export default function SmartPdfEditorApp() {
       const pageW = slot.width || 595.28;
       const pageH = slot.height || 841.89;
 
+      if (payload.customPlacements && payload.customPlacements.length > 0) {
+        const sx = pageW / 595.28;
+        const sy = pageH / 841.89;
+        payload.customPlacements.forEach(({ asset, x, y, w, h }, aIdx) => {
+          newItems.push({
+            id: `ov-bulk-${baseTs}-${pNum}-${aIdx}`,
+            pageId: slot.id,
+            kind: asset.category === 'signature' ? 'signature' : 'image',
+            x: Math.round(x * sx * 10) / 10,
+            y: Math.round(y * sy * 10) / 10,
+            width: Math.max(20, Math.round(w * sx)),
+            height: Math.max(16, Math.round(h * sy)),
+            color: '#111827',
+            opacity: 1,
+            rotation: 0,
+            borderRadius: 0,
+            lockAspect: true,
+            imageDataUrl: asset.dataUrl,
+          });
+        });
+        return;
+      }
+
       const sized = payload.assets.map((asset) => ({
         asset,
         w: Math.max(24, Math.round(asset.width * payload.scale)),
@@ -2202,6 +2225,7 @@ export default function SmartPdfEditorApp() {
                     savedAssets={savedAssets}
                     onOpenSignModal={() => setSignModalOpen(true)}
                     onOpenStampModal={() => setStampModalOpen(true)}
+                    onDeleteAsset={(id) => void handleDeleteSavedAssetItem(id)}
                     onApply={handleApplyBulkSignStamp}
                   />
                 </section>
