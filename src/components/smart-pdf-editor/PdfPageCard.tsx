@@ -314,14 +314,26 @@ export default function PdfPageCard({
                   }`}
                 >
                   {showLiveOverlay ? (
-                    <span
-                      style={{
-                        backgroundColor: b.isUserAdded ? b.bgColor : 'transparent',
-                      }}
-                      className="inline-block"
-                    >
-                      {b.text}
-                    </span>
+                    (() => {
+                      const rawLen = Math.max(1, (b.rawText || '').trim().length);
+                      const curLen = Math.max(1, (b.text || '').trim().length);
+                      const fitScale =
+                        !b.isUserAdded && curLen > rawLen
+                          ? Math.max(0.72, Math.min(1, rawLen / curLen))
+                          : 1;
+                      return (
+                        <span
+                          style={{
+                            backgroundColor: b.isUserAdded ? b.bgColor : 'transparent',
+                            display: 'inline-block',
+                            transformOrigin: 'left center',
+                            transform: fitScale < 1 ? `scaleX(${fitScale.toFixed(3)})` : undefined,
+                          }}
+                        >
+                          {b.text}
+                        </span>
+                      );
+                    })()
                   ) : (
                     ''
                   )}
