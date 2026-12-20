@@ -291,7 +291,7 @@ export default function PdfPageCard({
                   style={{
                     left: `${b.x * zoom}px`,
                     top: `${b.y * zoom}px`,
-                    width: `${b.width * zoom}px`,
+                    minWidth: `${b.width * zoom}px`,
                     minHeight: `${b.height * zoom}px`,
                     backgroundColor: showLiveOverlay ? b.bgColor : 'transparent',
                     color: b.color,
@@ -301,9 +301,9 @@ export default function PdfPageCard({
                     fontStyle: b.italic ? 'italic' : 'normal',
                     textDecoration: b.underline ? 'underline' : 'none',
                     textAlign: b.align,
-                    lineHeight: 1.05,
+                    lineHeight: 1.2,
                   }}
-                  className={`absolute cursor-pointer overflow-visible whitespace-nowrap select-none transition-shadow ${
+                  className={`absolute cursor-pointer px-0.5 rounded-sm whitespace-pre-wrap select-none transition-shadow ${
                     isSelected
                       ? 'ring-2 ring-purple-600 z-20'
                       : showTextBoxes
