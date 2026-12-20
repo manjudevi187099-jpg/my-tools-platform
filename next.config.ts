@@ -3,9 +3,6 @@ const nextConfig = {
   typescript: {
     ignoreBuildErrors: true,
   },
-  
-  // 🌟 FIX: Isko 'experimental' se bahar nikal kar seedha bahar (top-level) rakh diya hai
-  serverExternalPackages: ['canvas', 'pdfjs-dist'],
 
   webpack: (config: any, { isServer }: any) => {
     if (!isServer) {
@@ -17,17 +14,18 @@ const nextConfig = {
         os: false,
       };
     }
-    
+
     if (!config.resolve.alias) {
       config.resolve.alias = {};
     }
     config.resolve.alias.canvas = false;
-    
+
     return config;
   },
-  
+
   turbopack: {
     resolveAlias: {
+      canvas: './src/lib/empty-canvas.js',
       'onnxruntime-web/webgpu': 'onnxruntime-web',
     },
   },
