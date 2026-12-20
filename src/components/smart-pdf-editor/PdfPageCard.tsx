@@ -57,6 +57,29 @@ interface Props {
   onRunSinglePageOcr: (sourcePageIndex: number) => void;
 }
 
+let _measureCtx: CanvasRenderingContext2D | null = null;
+function getFitFontSize(
+  text: string,
+  fontSize: number,
+  fontFamily: string,
+  bold: boolean,
+  italic: boolean,
+  maxWidth: number
+): number {
+  if (typeof document === 'undefined' || !text || maxWidth <= 8) return fontSize;
+  if (!_measureCtx) {
+    _measureCtx = document.createElement('canvas').getContext('2d');
+  }
+  if (!_measureCtx) return fontSize;
+  const weight = bold ? '700' : '400';
+  const style = italic ? 'italic' : 'normal';
+  _measureCtx.font = `${style} ${weight} ${fontSize}px ${fontFamily}`;
+  const measured = _measureCtx.measureText(text).width;
+  if (measured <= maxWidth || measured <= 0) return fontSize;
+  const ratio = maxWidth / measured;
+  return Math.max(6, +(fontSize * ratio).toFixed(2));
+}
+
 export default function PdfPageCard({
   slot,
   slotIndex,
@@ -291,19 +314,19 @@ export default function PdfPageCard({
                   style={{
                     left: `${b.x * zoom}px`,
                     top: `${b.y * zoom}px`,
-                    minWidth: `${b.width * zoom}px`,
-                    minHeight: `${b.height * zoom}px`,
+                    width: `${b.width * zoom}px`,
+                    height: `${b.height * zoom}px`,
                     backgroundColor: showLiveOverlay ? b.bgColor : 'transparent',
                     color: b.color,
                     fontFamily: b.fontFamily,
-                    fontSize: `${b.fontSize * zoom}px`,
+                    fontSize: `${(showLiveOverlay && !b.isUserAdded ? getFitFontSize(b.text, b.fontSize, b.fontFamily, b.bold, b.italic, b.width) : b.fontSize) * zoom}px`,
                     fontWeight: b.bold ? 700 : 400,
                     fontStyle: b.italic ? 'italic' : 'normal',
                     textDecoration: b.underline ? 'underline' : 'none',
                     textAlign: b.align,
-                    lineHeight: 1.2,
+                    lineHeight: 1.1,
                   }}
-                  className={`absolute cursor-pointer px-0.5 rounded-sm whitespace-pre-wrap select-none transition-shadow ${
+                  className={`absolute cursor-pointer flex items-center overflow-hidden whitespace-nowrap select-none transition-shadow ${
                     isSelected
                       ? 'ring-2 ring-purple-600 z-20'
                       : showTextBoxes
